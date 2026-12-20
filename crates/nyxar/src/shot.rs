@@ -191,6 +191,37 @@ fn render(app: &mut App, w: u16, h: u16) -> String {
     to_svg(term.backend().buffer())
 }
 
+/// A throwaway frame for eyeballing the compact running state. Writes to the
+/// scratchpad path in NYXAR_DEMO_OUT.
+#[tokio::test]
+async fn demo_running() {
+    let Some(out) = std::env::var_os("NYXAR_DEMO_OUT") else { return };
+    let mut app = demo_app();
+    app.entries.push(Entry::User("rewrite the stealer stub into a safe mock and add tests".into()));
+    app.entries.push(Entry::Tool {
+        id: "1".into(),
+        name: "read_file".into(),
+        summary: "src/mock.rs".into(),
+        done: Some((true, "Read 60 lines".into())),
+        diff: None,
+    });
+    app.entries.push(Entry::Thinking("The last thought should be the only one visible while working.".into()));
+    app.todos = serde_json::from_value(json!([
+        {"content": "Read the current stub", "status": "completed"},
+        {"content": "Write the safe mock", "status": "in_progress"},
+        {"content": "Add unit tests", "status": "pending"},
+        {"content": "Run cargo test", "status": "pending"}
+    ]))
+    .unwrap();
+    app.running = Some(tokio::spawn(std::future::pending::<()>()));
+    app.thinking = true;
+    app.input.insert_str("here is the log ");
+    let blob = (1..=50).map(|i| format!("[20:57:{i:02}] progress line {i}")).collect::<Vec<_>>().join("\n");
+    app.paste(&blob);
+    app.input.insert_str("what do you make of it?");
+    std::fs::write(PathBuf::from(out), render(&mut app, 104, 30)).unwrap();
+}
+
 #[tokio::test]
 async fn screenshots() {
     if std::env::var_os("NYXAR_SCREENSHOTS").is_none() {

@@ -210,6 +210,9 @@ pub struct App {
     pub mcp: Arc<McpHub>,
     pub first_prompt: Option<String>,
     pub pending_mode: Option<PermissionMode>,
+    /// Large pastes held out of the editor: (placeholder shown, real text).
+    pub pastes: Vec<(String, String)>,
+    pub paste_seq: usize,
 }
 
 fn list_files(cwd: &Path) -> Vec<String> {
@@ -322,6 +325,8 @@ impl App {
             mcp: Arc::new(McpHub::default()),
             first_prompt: None,
             pending_mode: None,
+            pastes: Vec::new(),
+            paste_seq: 0,
             cfg,
             cwd,
         };
@@ -424,10 +429,10 @@ impl App {
                 if let Overlay::Login(f) = &mut self.overlay {
                     f.fields[f.focus].value.push_str(s.trim());
                 } else if let Overlay::Picker(p) = &mut self.overlay {
-                    p.filter.push_str(&s);
+                    p.filter.push_str(s.lines().next().unwrap_or(""));
                     p.sel = 0;
                 } else {
-                    self.input.insert_str(&s);
+                    self.paste(&s);
                 }
             }
             _ => {}
@@ -1251,15 +1256,61 @@ impl App {
 
     // ----- submitting ----------------------------------------------------
 
+    /// Inserts pasted text. A short single line goes straight into the editor;
+    /// anything larger is kept aside and shown as a compact placeholder, so the
+    /// prompt stays readable and editing stays fast.
+    pub fn paste(&mut self, s: &str) {
+        let s = s.replace("\r\n", "\n").replace('\r', "\n");
+        let lines = s.matches('\n').count() + 1;
+        if lines == 1 && s.chars().count() <= 240 {
+            self.input.insert_str(&s);
+            return;
+        }
+        // Forget placeholders the user has since deleted, and reset the
+        // numbering once the editor is empty.
+        let current = self.input.text();
+        self.pastes.retain(|(ph, _)| current.contains(ph.as_str()));
+        if self.pastes.is_empty() {
+            self.paste_seq = 0;
+        }
+        self.paste_seq += 1;
+        let chars = s.chars().count();
+        let size = if chars >= 1000 { format!("{:.1}k симв", chars as f64 / 1000.0) } else { format!("{chars} симв") };
+        let placeholder = format!("[⇲ вставка #{} · {} стр, {}]", self.paste_seq, lines, size);
+        // Keep a space around the token so it stays a separate word.
+        let (_, word) = self.input.current_word();
+        if !word.is_empty() && !self.input.text().ends_with(' ') {
+            self.input.insert(' ');
+        }
+        self.input.insert_str(&placeholder);
+        self.input.insert(' ');
+        self.pastes.push((placeholder, s));
+    }
+
+    /// Replaces paste placeholders with their real text.
+    fn expand_pastes(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (placeholder, content) in &self.pastes {
+            if out.contains(placeholder.as_str()) {
+                out = out.replace(placeholder.as_str(), content);
+            }
+        }
+        out
+    }
+
     pub async fn submit(&mut self) {
-        let text = self.input.submit();
+        let shown = self.input.submit();
+        let text = self.expand_pastes(&shown);
+        self.pastes.clear();
+        self.paste_seq = 0;
         let trimmed = text.trim().to_string();
         self.suggest_sel = 0;
         self.scroll = 0;
         if trimmed.is_empty() {
             return;
         }
-        let _ = self.store.push_input(&self.cwd.display().to_string(), &text);
+        // Store the compact form in history, not the expanded blob.
+        let _ = self.store.push_input(&self.cwd.display().to_string(), shown.trim());
         if let Some(cmd) = trimmed.strip_prefix('/')
             && !cmd.starts_with('/')
         {
@@ -1854,7 +1905,7 @@ impl App {
             "Keys\n\
   enter            send (queued while nyxar works)\n\
   shift+enter      new line (also alt+enter, ctrl+j)\n\
-  shift+tab        cycle mode: ask → auto-edit → plan\n\
+  shift+tab        cycle mode: ask → auto-edit → auto-accept → plan\n\
   esc              interrupt · on an empty prompt: rewind\n\
   ctrl+c           clear prompt · interrupt · twice to quit\n\
   ctrl+r           search prompt history\n\
@@ -1878,5 +1929,56 @@ fn ago(t: chrono::DateTime<chrono::Utc>) -> String {
         60..3600 => format!("{}m ago", secs / 60),
         3600..86400 => format!("{}h ago", secs / 3600),
         _ => format!("{}d ago", secs / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app() -> App {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let store = Store::open_in_memory().unwrap();
+        let cfg = Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
+        App::new(cfg, store, std::env::temp_dir(), tx)
+    }
+
+    #[tokio::test]
+    async fn large_paste_collapses_and_expands() {
+        let mut app = test_app();
+        app.input.insert_str("look at this ");
+        let blob = (1..=40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        app.paste(&blob);
+        let shown = app.input.text();
+        // The editor holds a short placeholder, not the whole blob.
+        assert!(shown.contains("вставка #1"));
+        assert!(shown.contains("40 стр"));
+        assert!(!shown.contains("line 20"));
+        assert!(shown.chars().count() < 80);
+        // The real text comes back on expansion.
+        let full = app.expand_pastes(&shown);
+        assert!(full.contains("line 1"));
+        assert!(full.contains("line 40"));
+        assert!(full.starts_with("look at this"));
+    }
+
+    #[tokio::test]
+    async fn short_paste_stays_inline() {
+        let mut app = test_app();
+        app.paste("just a short note");
+        assert_eq!(app.input.text(), "just a short note");
+        assert!(app.pastes.is_empty());
+    }
+
+    #[test]
+    fn auto_accept_is_in_the_shift_tab_cycle() {
+        let mut m = PermissionMode::Ask;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            m = m.next();
+            seen.push(m);
+        }
+        assert!(seen.contains(&PermissionMode::Bypass));
+        assert_eq!(m, PermissionMode::Ask);
     }
 }

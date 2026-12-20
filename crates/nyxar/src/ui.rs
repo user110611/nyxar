@@ -26,7 +26,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let input_h = (in_lines.len().clamp(1, 10) + 2) as u16;
     let suggestions = app.suggestions();
     let sugg_h = suggestions.len().min(8) as u16;
-    let todo_h = if app.is_running() && !app.todos.is_empty() { app.todos.len().min(6) as u16 } else { 0 };
+    let todo_h = if app.is_running() && !app.todos.is_empty() {
+        if app.expand { app.todos.len().min(8) as u16 } else { 1 }
+    } else {
+        0
+    };
     let status_h = 1;
     let busy_h = if app.is_running() { 1 } else { 0 };
 
@@ -60,20 +64,38 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     // ----- todos -----
     if todo_h > 0 {
-        let lines: Vec<Line> = app
-            .todos
-            .iter()
-            .take(6)
-            .map(|td| {
-                let (mark, style) = match td.status.as_str() {
-                    "completed" => ("■", th.faint().add_modifier(Modifier::CROSSED_OUT)),
-                    "in_progress" => ("▶", th.bold()),
-                    _ => ("□", th.dim()),
-                };
-                Line::from(vec![Span::styled(format!("  {mark} "), th.dim()), Span::styled(td.content.clone(), style)])
-            })
-            .collect();
-        f.render_widget(Paragraph::new(lines), todo_area);
+        let done = app.todos.iter().filter(|t| t.status == "completed").count();
+        let total = app.todos.len();
+        if app.expand {
+            let lines: Vec<Line> = app
+                .todos
+                .iter()
+                .take(8)
+                .map(|td| {
+                    let (mark, style) = match td.status.as_str() {
+                        "completed" => ("■", th.faint().add_modifier(Modifier::CROSSED_OUT)),
+                        "in_progress" => ("▶", th.bold()),
+                        _ => ("□", th.dim()),
+                    };
+                    Line::from(vec![Span::styled(format!("  {mark} "), th.dim()), Span::styled(td.content.clone(), style)])
+                })
+                .collect();
+            f.render_widget(Paragraph::new(lines), todo_area);
+        } else {
+            // One compact line: the task in progress and the count.
+            let current = app
+                .todos
+                .iter()
+                .find(|t| t.status == "in_progress")
+                .or_else(|| app.todos.iter().find(|t| t.status != "completed"));
+            let label = current.map(|t| t.content.clone()).unwrap_or_default();
+            let line = Line::from(vec![
+                Span::styled("  ▶ ", th.bold()),
+                Span::styled(ellipsize(&label, (chat_area.width as usize).saturating_sub(16)), th.text()),
+                Span::styled(format!("  {done}/{total} · ctrl+t"), th.faint()),
+            ]);
+            f.render_widget(Paragraph::new(line), todo_area);
+        }
     }
 
     // ----- busy line -----
@@ -199,7 +221,8 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
     let th = app.theme;
     let w = width.saturating_sub(2).max(20);
     let mut out: Vec<Line<'static>> = Vec::new();
-    for e in &app.entries {
+    let last = app.entries.len().saturating_sub(1);
+    for (idx, e) in app.entries.iter().enumerate() {
         match e {
             Entry::Banner => {
                 out.push(Line::raw(""));
@@ -215,19 +238,30 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
             Entry::User(text) => {
                 out.push(Line::raw(""));
                 let style = th.bold();
-                out.extend(wrap_plain(text, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
+                let total = text.lines().count();
+                let limit = if app.expand { usize::MAX } else { 8 };
+                if total > limit {
+                    let head = text.lines().take(limit).collect::<Vec<_>>().join("\n");
+                    out.extend(wrap_plain(&head, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
+                    out.push(Line::from(Span::styled(format!("  … ещё {} строк · ctrl+o", total - limit), th.faint())));
+                } else {
+                    out.extend(wrap_plain(text, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
+                }
             }
             Entry::Assistant(text) => {
                 out.push(Line::raw(""));
                 out.extend(markdown(text.trim_end(), &th, w, vec![Span::styled("● ", th.bold())], vec![Span::raw("  ")]));
             }
             Entry::Thinking(text) => {
-                out.push(Line::raw(""));
                 if app.expand {
+                    out.push(Line::raw(""));
                     let st = th.faint().add_modifier(Modifier::ITALIC);
                     out.extend(wrap_plain(text.trim(), st, w, vec![Span::styled("∴ ", th.faint())], vec![Span::raw("  ")]));
-                } else {
-                    let first = text.trim().lines().next().unwrap_or("").to_string();
+                } else if idx == last {
+                    // Only the current, still-streaming thought is shown; once
+                    // the reply or a tool follows, it collapses away.
+                    out.push(Line::raw(""));
+                    let first = text.trim().lines().next_back().unwrap_or("").to_string();
                     out.push(Line::from(vec![
                         Span::styled("∴ ", th.faint()),
                         Span::styled(ellipsize(&first, w.saturating_sub(16)), th.faint().add_modifier(Modifier::ITALIC)),

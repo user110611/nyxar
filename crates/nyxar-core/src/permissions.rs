@@ -38,17 +38,18 @@ impl PermissionMode {
             Self::Ask => "ask",
             Self::AcceptEdits => "auto-edit",
             Self::Plan => "plan",
-            Self::Bypass => "bypass",
+            Self::Bypass => "auto-accept",
         }
     }
 
-    /// The next mode for the shift+tab cycle.
+    /// The next mode for the shift+tab cycle:
+    /// ask → auto-edit → auto-accept → plan → ask.
     pub fn next(self) -> Self {
         match self {
             Self::Ask => Self::AcceptEdits,
-            Self::AcceptEdits => Self::Plan,
+            Self::AcceptEdits => Self::Bypass,
+            Self::Bypass => Self::Plan,
             Self::Plan => Self::Ask,
-            Self::Bypass => Self::Ask,
         }
     }
 }
