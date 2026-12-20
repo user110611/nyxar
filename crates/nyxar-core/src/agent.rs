@@ -1,0 +1,657 @@
+//! The agent loop: model → tools → results → model, until the turn ends.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
+use nyxar_mcp::McpHub;
+use nyxar_providers::{
+    ChatRequest, ChatResponse, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, price_per_mtok,
+    tool_calls_in, tool_result_block, user_text,
+};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::diff::DiffSummary;
+use crate::permissions::{Decision, PermissionMode, SessionRules, ToolKind, Verdict, command_prefix, decide};
+use crate::prompt::{COMPACT_PROMPT, SUBAGENT_PROMPT, TITLE_PROMPT, system_prompt};
+use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, touched_path};
+
+const MAX_STEPS: usize = 150;
+const SUBAGENT_STEPS: usize = 40;
+
+/// A question to the user about one tool call.
+#[derive(Debug)]
+pub struct PermissionRequest {
+    pub tool: String,
+    pub summary: String,
+    /// The full command or input, for the prompt.
+    pub detail: String,
+    pub reply: oneshot::Sender<Decision>,
+}
+
+#[derive(Debug)]
+pub enum AgentEvent {
+    Text(String),
+    Thinking(String),
+    /// The model is writing a call to this tool.
+    ToolStreaming { name: String },
+    ToolStart { id: String, name: String, summary: String },
+    ToolEnd { id: String, name: String, ok: bool, summary: String, diff: Option<DiffSummary> },
+    Permission(PermissionRequest),
+    /// A message was added to the history (to persist).
+    Message(Value),
+    /// The history was replaced (after /compact or /rewind).
+    HistoryReplaced(Vec<Value>),
+    Usage { turn: Usage, cost_usd: f64, total_cost_usd: f64, context_tokens: u64 },
+    Todos(Vec<Todo>),
+    Notice(String),
+    Error(String),
+    /// The turn is over.
+    Done,
+}
+
+/// File contents before a turn changed them, for /rewind.
+#[derive(Debug, Clone)]
+pub struct Checkpoint {
+    pub message_index: usize,
+    pub prompt: String,
+    pub files: Vec<(PathBuf, Option<String>)>,
+}
+
+pub struct Agent {
+    pub provider: SharedProvider,
+    pub provider_id: String,
+    pub model: String,
+    pub effort: String,
+    pub messages: Vec<Value>,
+    pub mode: PermissionMode,
+    pub rules: SessionRules,
+    pub allow_commands: Vec<String>,
+    pub cwd: PathBuf,
+    pub mcp: Arc<McpHub>,
+    pub total_usage: Usage,
+    pub total_cost: f64,
+    pub context_tokens: u64,
+    pub checkpoints: Vec<Checkpoint>,
+    pub hooks: BTreeMap<String, Vec<String>>,
+    pub todos: Vec<Todo>,
+    pub budget_usd: Option<f64>,
+    pub max_tokens: u32,
+    /// Provider and model to try when the active one fails.
+    pub fallback: Option<(SharedProvider, String)>,
+}
+
+pub fn cost_usd(model: &str, u: &Usage) -> f64 {
+    let Some((pin, pout)) = price_per_mtok(model) else { return 0.0 };
+    // Cache reads and writes are approximated from the input price.
+    (u.input_tokens as f64 * pin
+        + u.output_tokens as f64 * pout
+        + u.cache_read_tokens as f64 * pin * 0.05
+        + u.cache_write_tokens as f64 * pin * 1.25)
+        / 1_000_000.0
+}
+
+pub fn context_window(model: &str) -> u64 {
+    if model.starts_with("claude-") { 1_000_000 } else { 128_000 }
+}
+
+fn text_of(message: &Value) -> String {
+    match &message["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+impl Agent {
+    pub fn new(provider: SharedProvider, provider_id: &str, model: &str, cwd: PathBuf) -> Self {
+        Self {
+            provider,
+            provider_id: provider_id.to_string(),
+            model: model.to_string(),
+            effort: "high".into(),
+            messages: Vec::new(),
+            mode: PermissionMode::Ask,
+            rules: SessionRules::default(),
+            allow_commands: Vec::new(),
+            cwd,
+            mcp: Arc::new(McpHub::default()),
+            total_usage: Usage::default(),
+            total_cost: 0.0,
+            context_tokens: 0,
+            checkpoints: Vec::new(),
+            hooks: BTreeMap::new(),
+            todos: Vec::new(),
+            budget_usd: None,
+            max_tokens: 64_000,
+            fallback: None,
+        }
+    }
+
+    /// Answers a side question with the conversation as context, without
+    /// adding anything to the history.
+    pub async fn side_question(&self, question: &str) -> Result<String> {
+        let mut req = self.request(system_prompt(&self.cwd, self.mode), self.tool_specs());
+        let mut msgs = req.messages.clone();
+        if let Some(last) = msgs.last()
+            && last["role"] == "assistant"
+            && !tool_calls_in(last["content"].as_array().map(Vec::as_slice).unwrap_or(&[])).is_empty()
+        {
+            anyhow::bail!("wait until the current tool calls finish");
+        }
+        msgs.push(user_text(&format!("Side question (answer briefly, do not call tools): {question}")));
+        req.messages = msgs;
+        req.effort = "low".into();
+        let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
+        Ok(stream_once(&self.provider, &req, &quiet).await?.text())
+    }
+
+    pub fn tool_specs(&self) -> Vec<ToolSpec> {
+        let mut specs: Vec<ToolSpec> = builtin_tools().iter().map(|t| t.spec()).collect();
+        for t in self.mcp.tools() {
+            specs.push(ToolSpec {
+                name: t.qualified_name(),
+                description: format!("[MCP {}] {}", t.server, t.description),
+                input_schema: t.input_schema.clone(),
+            });
+        }
+        specs
+    }
+
+    fn tool_kind(name: &str) -> ToolKind {
+        builtin_tools().iter().find(|t| t.name == name).map(|t| t.kind).unwrap_or(ToolKind::External)
+    }
+
+    fn request(&self, system: String, tools: Vec<ToolSpec>) -> ChatRequest {
+        ChatRequest {
+            model: self.model.clone(),
+            system,
+            messages: self.messages.clone(),
+            tools,
+            max_tokens: self.max_tokens,
+            effort: self.effort.clone(),
+        }
+    }
+
+    /// Streams one request, forwarding progress, with one retry on the fallback provider.
+    async fn call_model(&mut self, req: ChatRequest, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ChatResponse> {
+        match stream_once(&self.provider, &req, tx).await {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                let Some((fp, fm)) = self.fallback.clone() else { return Err(e) };
+                let _ = tx.send(AgentEvent::Notice(format!("{e}. Retrying on {}.", fm)));
+                let mut req = req;
+                req.model = fm;
+                stream_once(&fp, &req, tx).await
+            }
+        }
+    }
+
+    fn record_usage(&mut self, r: &ChatResponse, tx: &mpsc::UnboundedSender<AgentEvent>) {
+        let model = if r.model.is_empty() { self.model.clone() } else { r.model.clone() };
+        let cost = cost_usd(&model, &r.usage);
+        self.total_usage.add(&r.usage);
+        self.total_cost += cost;
+        self.context_tokens = r.usage.context_tokens();
+        let _ = tx.send(AgentEvent::Usage {
+            turn: r.usage,
+            cost_usd: cost,
+            total_cost_usd: self.total_cost,
+            context_tokens: self.context_tokens,
+        });
+    }
+
+    fn push(&mut self, m: Value, tx: &mpsc::UnboundedSender<AgentEvent>) {
+        self.messages.push(m.clone());
+        let _ = tx.send(AgentEvent::Message(m));
+    }
+
+    /// Gives every unanswered tool call a result, so the history stays valid
+    /// after an interrupted turn. It only appends; it never edits.
+    fn close_dangling_calls(&mut self, tx: &mpsc::UnboundedSender<AgentEvent>) {
+        let Some(last) = self.messages.last() else { return };
+        if last["role"] != "assistant" {
+            return;
+        }
+        let calls = tool_calls_in(last["content"].as_array().map(Vec::as_slice).unwrap_or(&[]));
+        if calls.is_empty() {
+            return;
+        }
+        let results: Vec<Value> =
+            calls.iter().map(|c| tool_result_block(&c.id, "Interrupted by the user before this call ran.", true)).collect();
+        self.push(json!({"role": "user", "content": results}), tx);
+    }
+
+    /// Runs one user turn to the end.
+    pub async fn run(&mut self, user_message: Value, tx: mpsc::UnboundedSender<AgentEvent>) {
+        if let Err(e) = self.run_inner(user_message, &tx).await {
+            let _ = tx.send(AgentEvent::Error(format!("{e:#}")));
+        }
+        self.run_hooks("stop", "", &Value::Null).await;
+        let _ = tx.send(AgentEvent::Done);
+    }
+
+    async fn run_inner(&mut self, user_message: Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
+        self.close_dangling_calls(tx);
+        if self.context_tokens > context_window(&self.model) * 85 / 100 {
+            let _ = tx.send(AgentEvent::Notice("Context is almost full; compacting first.".into()));
+            self.compact(tx).await?;
+        }
+        self.checkpoints.push(Checkpoint {
+            message_index: self.messages.len(),
+            prompt: text_of(&user_message),
+            files: Vec::new(),
+        });
+        self.push(user_message, tx);
+
+        let tools = self.tool_specs();
+        for _ in 0..MAX_STEPS {
+            let system = system_prompt(&self.cwd, self.mode);
+            let req = self.request(system, tools.clone());
+            let reply = self.call_model(req, tx).await?;
+            self.record_usage(&reply, tx);
+            if !reply.content.is_empty() {
+                self.push(reply.to_message(), tx);
+            }
+            match &reply.stop_reason {
+                StopReason::EndTurn => break,
+                StopReason::PauseTurn => continue,
+                StopReason::MaxTokens => {
+                    let _ = tx.send(AgentEvent::Notice("The reply reached the output limit and was cut off.".into()));
+                    break;
+                }
+                StopReason::Refusal(why) => {
+                    let _ = tx.send(AgentEvent::Error(format!("The model declined this request ({why}).")));
+                    break;
+                }
+                StopReason::Other(s) => {
+                    let _ = tx.send(AgentEvent::Notice(format!("Stopped: {s}")));
+                    break;
+                }
+                StopReason::ToolUse => {
+                    let calls = reply.tool_calls();
+                    let mut results = Vec::with_capacity(calls.len());
+                    for call in &calls {
+                        let out = self.execute(call, tx).await;
+                        results.push(tool_result_block(&call.id, &out.content, out.is_error));
+                    }
+                    self.push(json!({"role": "user", "content": results}), tx);
+                    if let Some(b) = self.budget_usd
+                        && self.total_cost >= b
+                    {
+                        let _ = tx.send(AgentEvent::Notice(format!("Budget of ${b:.2} reached; stopping.")));
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn ask(&self, call: &ToolCall, summary: &str, tx: &mpsc::UnboundedSender<AgentEvent>) -> Decision {
+        let detail = match call.name.as_str() {
+            "bash" => call.input["command"].as_str().unwrap_or_default().to_string(),
+            "write_file" | "edit_file" => call.input["path"].as_str().unwrap_or_default().to_string(),
+            "web_fetch" => call.input["url"].as_str().unwrap_or_default().to_string(),
+            _ => serde_json::to_string_pretty(&call.input).unwrap_or_default(),
+        };
+        let (rtx, rrx) = oneshot::channel();
+        let _ = tx.send(AgentEvent::Permission(PermissionRequest {
+            tool: call.name.clone(),
+            summary: summary.to_string(),
+            detail,
+            reply: rtx,
+        }));
+        rrx.await.unwrap_or(Decision::Deny(None))
+    }
+
+    async fn execute(&mut self, call: &ToolCall, tx: &mpsc::UnboundedSender<AgentEvent>) -> ToolOutput {
+        let summary = call_summary(&call.name, &call.input, &self.cwd);
+        let kind = Self::tool_kind(&call.name);
+        let command = call.input["command"].as_str();
+
+        if let Some(reason) = self.run_hooks("pre_tool", &call.name, &call.input).await {
+            return self.finish(call, tx, &summary, ToolOutput::err(format!("Blocked by a pre_tool hook: {reason}")));
+        }
+
+        match decide(self.mode, kind, &call.name, command, &self.allow_commands, &self.rules) {
+            Verdict::Allow => {}
+            Verdict::Deny(why) => return self.finish(call, tx, &summary, ToolOutput::err(why)),
+            Verdict::Ask => match self.ask(call, &summary, tx).await {
+                Decision::AllowOnce => {}
+                Decision::AllowSession => {
+                    if kind == ToolKind::Shell {
+                        self.rules.commands.insert(command_prefix(command.unwrap_or_default()));
+                    } else {
+                        self.rules.tools.insert(call.name.clone());
+                    }
+                }
+                Decision::Deny(note) => {
+                    let msg = match note {
+                        Some(n) if !n.trim().is_empty() => format!("The user declined this call and said: {n}"),
+                        _ => "The user declined this call. Ask what they want instead.".to_string(),
+                    };
+                    return self.finish(call, tx, &summary, ToolOutput::err(msg));
+                }
+            },
+        }
+
+        if let Some(path) = touched_path(&call.name, &call.input, &self.cwd)
+            && let Some(cp) = self.checkpoints.last_mut()
+            && !cp.files.iter().any(|(p, _)| p == &path)
+        {
+            cp.files.push((path.clone(), std::fs::read_to_string(&path).ok()));
+        }
+
+        let _ = tx.send(AgentEvent::ToolStart { id: call.id.clone(), name: call.name.clone(), summary: summary.clone() });
+        let out = self.run_tool(call, tx).await;
+        self.run_hooks("post_tool", &call.name, &call.input).await;
+        self.finish(call, tx, &summary, out)
+    }
+
+    fn finish(&self, call: &ToolCall, tx: &mpsc::UnboundedSender<AgentEvent>, _summary: &str, out: ToolOutput) -> ToolOutput {
+        let _ = tx.send(AgentEvent::ToolEnd {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            ok: !out.is_error,
+            summary: out.summary.clone(),
+            diff: out.diff.clone(),
+        });
+        out
+    }
+
+    async fn run_tool(&mut self, call: &ToolCall, tx: &mpsc::UnboundedSender<AgentEvent>) -> ToolOutput {
+        let cwd = self.cwd.clone();
+        let res = match call.name.as_str() {
+            "read_file" => tools::read_file(&call.input, &cwd),
+            "write_file" => tools::write_file(&call.input, &cwd),
+            "edit_file" => tools::edit_file(&call.input, &cwd),
+            "glob" => tools::glob(&call.input, &cwd),
+            "grep" => tools::grep(&call.input, &cwd),
+            "bash" => tools::bash(&call.input, &cwd).await,
+            "web_fetch" => tools::web_fetch(&call.input).await,
+            "todo_write" => tools::todo_write(&call.input).map(|(out, todos)| {
+                self.todos = todos.clone();
+                let _ = tx.send(AgentEvent::Todos(todos));
+                out
+            }),
+            "task" => self.subagent(&call.input, tx).await,
+            name if name.starts_with("mcp__") => match self.mcp.call(name, call.input.clone()).await {
+                Ok((text, is_error)) => Ok(ToolOutput {
+                    summary: text.lines().next().unwrap_or("Done").chars().take(100).collect(),
+                    content: text,
+                    is_error,
+                    diff: None,
+                }),
+                Err(e) => Err(e),
+            },
+            other => Ok(ToolOutput::err(format!("Unknown tool: {other}"))),
+        };
+        res.unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")))
+    }
+
+    /// Runs a read-only sub-agent and returns its report.
+    async fn subagent(&mut self, input: &Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ToolOutput> {
+        let prompt = input["prompt"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| anyhow::anyhow!("prompt is required"))?;
+        let read_only: Vec<ToolSpec> = builtin_tools()
+            .iter()
+            .filter(|t| matches!(t.name, "read_file" | "glob" | "grep"))
+            .map(|t| t.spec())
+            .collect();
+        let mut messages = vec![user_text(prompt)];
+        let system = format!("{SUBAGENT_PROMPT}\n\nWorking directory: {}", self.cwd.display());
+        let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
+        let mut steps = 0;
+        let mut calls_made = 0;
+        loop {
+            steps += 1;
+            let req = ChatRequest {
+                model: self.model.clone(),
+                system: system.clone(),
+                messages: messages.clone(),
+                tools: read_only.clone(),
+                max_tokens: 32_000,
+                effort: "medium".into(),
+            };
+            let reply = stream_once(&self.provider, &req, &quiet).await?;
+            self.record_usage(&reply, tx);
+            if !reply.content.is_empty() {
+                messages.push(reply.to_message());
+            }
+            if reply.stop_reason != StopReason::ToolUse || steps >= SUBAGENT_STEPS {
+                let text = reply.text();
+                return Ok(ToolOutput::ok(
+                    if text.is_empty() { "The sub-agent returned no report.".to_string() } else { text },
+                    format!("Done · {calls_made} tool calls"),
+                ));
+            }
+            let mut results = Vec::new();
+            for c in reply.tool_calls() {
+                calls_made += 1;
+                let out = match c.name.as_str() {
+                    "read_file" => tools::read_file(&c.input, &self.cwd),
+                    "glob" => tools::glob(&c.input, &self.cwd),
+                    "grep" => tools::grep(&c.input, &self.cwd),
+                    other => Ok(ToolOutput::err(format!("{other} is not available to sub-agents"))),
+                }
+                .unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")));
+                results.push(tool_result_block(&c.id, &out.content, out.is_error));
+            }
+            messages.push(json!({"role": "user", "content": results}));
+        }
+    }
+
+    /// Runs hook commands. For pre_tool, a failing hook blocks the call and
+    /// its output is returned as the reason.
+    async fn run_hooks(&self, event: &str, tool: &str, input: &Value) -> Option<String> {
+        let cmds = self.hooks.get(event)?;
+        for c in cmds {
+            let mut cmd = if cfg!(windows) {
+                let mut x = tokio::process::Command::new("powershell");
+                x.args(["-NoProfile", "-NonInteractive", "-Command", c]);
+                x
+            } else {
+                let mut x = tokio::process::Command::new("sh");
+                x.args(["-c", c]);
+                x
+            };
+            cmd.current_dir(&self.cwd)
+                .env("NYXAR_EVENT", event)
+                .env("NYXAR_TOOL", tool)
+                .env("NYXAR_INPUT", input.to_string())
+                .kill_on_drop(true);
+            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await
+                && event == "pre_tool"
+                && !out.status.success()
+            {
+                let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Some(if msg.is_empty() { format!("hook `{c}` failed") } else { msg });
+            }
+        }
+        None
+    }
+
+    /// Replaces the history with a summary written by the model.
+    pub async fn compact(&mut self, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
+        if self.messages.is_empty() {
+            return Ok(());
+        }
+        let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
+        self.close_dangling_calls(&quiet);
+        let mut req = self.request(system_prompt(&self.cwd, self.mode), self.tool_specs());
+        req.messages.push(user_text(&format!("{COMPACT_PROMPT}\nDo not call any tools.")));
+        req.effort = "medium".into();
+        let reply = stream_once(&self.provider, &req, &quiet).await?;
+        self.record_usage(&reply, tx);
+        let summary = reply.text();
+        if summary.trim().is_empty() {
+            anyhow::bail!("the model returned an empty summary");
+        }
+        self.messages = vec![
+            user_text(&format!("This session continues from an earlier conversation. Summary:\n\n{summary}")),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the context and will continue from here."}]}),
+        ];
+        self.checkpoints.clear();
+        self.context_tokens = 0;
+        let _ = tx.send(AgentEvent::HistoryReplaced(self.messages.clone()));
+        let _ = tx.send(AgentEvent::Notice("Conversation compacted.".into()));
+        Ok(())
+    }
+
+    /// Restores files and history to how they were before checkpoint `index`.
+    /// Returns the prompt of that turn.
+    pub fn rewind(&mut self, index: usize, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<String> {
+        anyhow::ensure!(index < self.checkpoints.len(), "no such checkpoint");
+        for cp in self.checkpoints[index..].iter().rev() {
+            for (path, content) in &cp.files {
+                match content {
+                    Some(c) => std::fs::write(path, c)?,
+                    None => {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+        }
+        let prompt = self.checkpoints[index].prompt.clone();
+        self.messages.truncate(self.checkpoints[index].message_index);
+        self.checkpoints.truncate(index);
+        let _ = tx.send(AgentEvent::HistoryReplaced(self.messages.clone()));
+        Ok(prompt)
+    }
+
+    /// Restores checkpoints recorded in the history after a resume.
+    pub fn rebuild_checkpoints(&mut self) {
+        self.checkpoints = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m["role"] == "user" && m["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "text")))
+            .map(|(i, m)| Checkpoint { message_index: i, prompt: text_of(m), files: Vec::new() })
+            .collect();
+    }
+}
+
+/// Streams one request and forwards its progress as agent events.
+async fn stream_once(provider: &SharedProvider, req: &ChatRequest, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ChatResponse> {
+    let (stx, mut srx) = mpsc::unbounded_channel::<StreamEvent>();
+    let out = tx.clone();
+    let fwd = tokio::spawn(async move {
+        while let Some(e) = srx.recv().await {
+            let ev = match e {
+                StreamEvent::Text(t) => AgentEvent::Text(t),
+                StreamEvent::Thinking(t) => AgentEvent::Thinking(t),
+                StreamEvent::ToolCall { name } => AgentEvent::ToolStreaming { name },
+                StreamEvent::Notice(n) => AgentEvent::Notice(n),
+            };
+            let _ = out.send(ev);
+        }
+    });
+    let res = provider.chat(req, &stx).await;
+    drop(stx);
+    let _ = fwd.await;
+    res
+}
+
+/// Asks a model for a short session title.
+pub async fn generate_title(provider: &SharedProvider, model: &str, first_prompt: &str) -> Option<String> {
+    let req = ChatRequest {
+        model: model.to_string(),
+        system: TITLE_PROMPT.to_string(),
+        messages: vec![user_text(&first_prompt.chars().take(2000).collect::<String>())],
+        tools: Vec::new(),
+        max_tokens: 2048,
+        effort: "low".into(),
+    };
+    let quiet = mpsc::unbounded_channel::<StreamEvent>().0;
+    let r = provider.chat(&req, &quiet).await.ok()?;
+    let t = r.text().trim().trim_matches('"').lines().next()?.trim().to_string();
+    (!t.is_empty()).then(|| t.chars().take(60).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use nyxar_providers::{ModelInfo, Provider};
+    use std::sync::Mutex;
+
+    /// Replies with canned responses in order.
+    struct Scripted(Mutex<Vec<ChatResponse>>);
+
+    #[async_trait]
+    impl Provider for Scripted {
+        fn id(&self) -> &str {
+            "test"
+        }
+        async fn chat(&self, _req: &ChatRequest, events: &mpsc::UnboundedSender<StreamEvent>) -> Result<ChatResponse> {
+            let r = self.0.lock().unwrap().remove(0);
+            let _ = events.send(StreamEvent::Text(r.text()));
+            Ok(r)
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![])
+        }
+    }
+
+    fn reply(content: Vec<Value>, stop: StopReason) -> ChatResponse {
+        ChatResponse { content, stop_reason: stop, usage: Usage { input_tokens: 10, output_tokens: 5, ..Default::default() }, model: "claude-opus-5-5".into() }
+    }
+
+    #[tokio::test]
+    async fn runs_tools_and_finishes() {
+        let dir = std::env::temp_dir().join(format!("nyxar-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hello.txt"), "hi there\n").unwrap();
+        let provider: SharedProvider = Arc::new(Scripted(Mutex::new(vec![
+            reply(vec![json!({"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "hello.txt"}})], StopReason::ToolUse),
+            reply(vec![json!({"type": "text", "text": "It says hi."})], StopReason::EndTurn),
+        ])));
+        let mut agent = Agent::new(provider, "test", "claude-opus-5-5", dir.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        agent.run(user_text("what is in hello.txt?"), tx).await;
+        let mut saw_tool = false;
+        let mut done = false;
+        while let Ok(e) = rx.try_recv() {
+            match e {
+                AgentEvent::ToolEnd { ok, .. } => saw_tool = ok,
+                AgentEvent::Done => done = true,
+                _ => {}
+            }
+        }
+        assert!(saw_tool && done);
+        // user, assistant(tool_use), user(tool_result), assistant(text)
+        assert_eq!(agent.messages.len(), 4);
+        assert!(agent.messages[2]["content"][0]["content"].as_str().unwrap().contains("hi there"));
+        assert!(agent.total_cost > 0.0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn plan_mode_blocks_writes_and_rewind_restores() {
+        let dir = std::env::temp_dir().join(format!("nyxar-rewind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        let edit = json!({"type": "tool_use", "id": "e1", "name": "edit_file", "input": {"path": "a.txt", "old_string": "one", "new_string": "two"}});
+        let provider: SharedProvider = Arc::new(Scripted(Mutex::new(vec![
+            reply(vec![edit.clone()], StopReason::ToolUse),
+            reply(vec![json!({"type": "text", "text": "done"})], StopReason::EndTurn),
+            reply(vec![edit], StopReason::ToolUse),
+            reply(vec![json!({"type": "text", "text": "done"})], StopReason::EndTurn),
+        ])));
+        let mut agent = Agent::new(provider, "test", "claude-opus-5-5", dir.clone());
+        agent.mode = PermissionMode::Plan;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        agent.run(user_text("change it"), tx.clone()).await;
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+
+        agent.mode = PermissionMode::AcceptEdits;
+        agent.run(user_text("now really"), tx.clone()).await;
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        let prompt = agent.rewind(1, &tx).unwrap();
+        assert_eq!(prompt, "now really");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

@@ -1,0 +1,306 @@
+//! Configuration, provider presets and API key storage for nyxar.
+//!
+//! The config lives in `<config dir>/nyxar/config.toml`. API keys never go
+//! into that file: they are kept in the system keychain (Windows Credential
+//! Manager, macOS Keychain, Secret Service on Linux), with environment
+//! variables as a fallback.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+const KEYRING_SERVICE: &str = "nyxar";
+
+/// The wire protocol a provider speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    /// The Claude Messages API, through the official Anthropic SDK.
+    Anthropic,
+    /// Any OpenAI-compatible `/chat/completions` endpoint
+    /// (OpenAI, Gemini, OpenRouter, Ollama, LM Studio, vLLM, ...).
+    OpenAi,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderEntry {
+    pub kind: ProviderKind,
+    /// Human-readable name for menus.
+    #[serde(default)]
+    pub label: String,
+    /// Base URL. Empty means the SDK default (Anthropic only).
+    #[serde(default)]
+    pub base_url: String,
+    /// Environment variable checked when no key is stored in the keychain.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Whether this provider works without a key (local servers).
+    #[serde(default)]
+    pub key_optional: bool,
+    /// Models to offer when the provider cannot list them itself.
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A named set of defaults, such as `work` or `personal`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Profile {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Active provider id, a key of `providers`.
+    pub provider: String,
+    /// Active model id.
+    pub model: String,
+    /// Reasoning effort: low, medium, high, xhigh or max.
+    pub effort: String,
+    /// ask, accept_edits, plan or bypass.
+    pub permission_mode: String,
+    /// mono_dark or mono_light.
+    pub theme: String,
+    /// Interface language: en or ru.
+    pub language: String,
+    /// Stop a session once it has cost this much, in US dollars.
+    pub budget_usd: Option<f64>,
+    /// Shell command prefixes that never need approval, such as `cargo test`.
+    pub allow_commands: Vec<String>,
+    /// Provider to switch to when the active one fails.
+    pub fallback_provider: Option<String>,
+    pub fallback_model: Option<String>,
+    /// Cheaper model for titles and summaries.
+    pub small_model: Option<String>,
+    /// Ring the terminal bell when a turn ends or needs approval.
+    pub notify: bool,
+    pub providers: BTreeMap<String, ProviderEntry>,
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    pub profiles: BTreeMap<String, Profile>,
+    /// Hooks: shell commands run around tool calls. Keys: pre_tool, post_tool, stop.
+    pub hooks: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            provider: "anthropic".into(),
+            model: "claude-opus-5-5".into(),
+            effort: "high".into(),
+            permission_mode: "ask".into(),
+            theme: "mono_dark".into(),
+            language: "en".into(),
+            budget_usd: None,
+            allow_commands: Vec::new(),
+            fallback_provider: None,
+            fallback_model: None,
+            small_model: None,
+            notify: true,
+            providers: BTreeMap::new(),
+            mcp_servers: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            hooks: BTreeMap::new(),
+        }
+    }
+}
+
+/// Providers that work out of the box. Entries in the config file with the
+/// same id override these.
+pub fn builtin_providers() -> BTreeMap<String, ProviderEntry> {
+    let mut m = BTreeMap::new();
+    let mut add = |id: &str, kind, label: &str, base: &str, env: Option<&str>, optional: bool| {
+        m.insert(
+            id.to_string(),
+            ProviderEntry {
+                kind,
+                label: label.into(),
+                base_url: base.into(),
+                api_key_env: env.map(str::to_string),
+                key_optional: optional,
+                models: Vec::new(),
+            },
+        );
+    };
+    add("anthropic", ProviderKind::Anthropic, "Anthropic", "", Some("ANTHROPIC_API_KEY"), false);
+    add("openai", ProviderKind::OpenAi, "OpenAI", "https://api.openai.com/v1", Some("OPENAI_API_KEY"), false);
+    add(
+        "gemini",
+        ProviderKind::OpenAi,
+        "Google Gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        Some("GEMINI_API_KEY"),
+        false,
+    );
+    add("openrouter", ProviderKind::OpenAi, "OpenRouter", "https://openrouter.ai/api/v1", Some("OPENROUTER_API_KEY"), false);
+    add("ollama", ProviderKind::OpenAi, "Local · Ollama", "http://localhost:11434/v1", None, true);
+    add("lmstudio", ProviderKind::OpenAi, "Local · LM Studio", "http://localhost:1234/v1", None, true);
+    m
+}
+
+impl Config {
+    pub fn dir() -> Result<PathBuf> {
+        let base = dirs::config_dir().context("no config directory on this system")?;
+        Ok(base.join("nyxar"))
+    }
+
+    pub fn path() -> Result<PathBuf> {
+        Ok(Self::dir()?.join("config.toml"))
+    }
+
+    /// Directory for the session database, checkpoints and logs.
+    pub fn data_dir() -> Result<PathBuf> {
+        let base = dirs::data_dir().context("no data directory on this system")?;
+        let dir = base.join("nyxar");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    /// Whether a config file exists yet (false on first run).
+    pub fn exists() -> bool {
+        Self::path().map(|p| p.exists()).unwrap_or(false)
+    }
+
+    pub fn load() -> Result<Self> {
+        let path = Self::path()?;
+        let mut cfg: Config = if path.exists() {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
+        } else {
+            Config::default()
+        };
+        for (id, entry) in builtin_providers() {
+            cfg.providers.entry(id).or_insert(entry);
+        }
+        Ok(cfg)
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let dir = Self::dir()?;
+        std::fs::create_dir_all(&dir)?;
+        // Built-in presets are not written back unless the user changed them.
+        let builtin = builtin_providers();
+        let mut copy = self.clone();
+        copy.providers.retain(|id, entry| match builtin.get(id) {
+            Some(b) => b.base_url != entry.base_url || !entry.models.is_empty() || b.kind != entry.kind,
+            None => true,
+        });
+        let text = toml::to_string_pretty(&copy)?;
+        std::fs::write(Self::path()?, text)?;
+        Ok(())
+    }
+
+    pub fn provider_entry(&self, id: &str) -> Option<&ProviderEntry> {
+        self.providers.get(id)
+    }
+
+    /// Applies a named profile on top of this config.
+    pub fn apply_profile(&mut self, name: &str) -> Result<()> {
+        let p = self
+            .profiles
+            .get(name)
+            .cloned()
+            .with_context(|| format!("no profile named {name}"))?;
+        if let Some(v) = p.provider {
+            self.provider = v;
+        }
+        if let Some(v) = p.model {
+            self.model = v;
+        }
+        if let Some(v) = p.effort {
+            self.effort = v;
+        }
+        Ok(())
+    }
+}
+
+/// Where a provider's key came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource {
+    Keychain,
+    Env,
+}
+
+/// API key storage in the system keychain.
+pub struct Secrets;
+
+impl Secrets {
+    fn entry(provider: &str) -> Result<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, provider).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+    }
+
+    pub fn set(provider: &str, key: &str) -> Result<()> {
+        Self::entry(provider)?
+            .set_password(key.trim())
+            .map_err(|e| anyhow::anyhow!("could not save the key: {e}"))
+    }
+
+    pub fn delete(provider: &str) -> Result<()> {
+        match Self::entry(provider)?.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(anyhow::anyhow!("could not delete the key: {e}")),
+        }
+    }
+
+    /// The key for a provider, from the keychain first, then its env variable.
+    pub fn get(provider: &str, entry: Option<&ProviderEntry>) -> Option<(String, KeySource)> {
+        if let Ok(e) = Self::entry(provider)
+            && let Ok(k) = e.get_password()
+            && !k.trim().is_empty()
+        {
+            return Some((k, KeySource::Keychain));
+        }
+        let env = entry.and_then(|e| e.api_key_env.clone())?;
+        std::env::var(env).ok().filter(|v| !v.trim().is_empty()).map(|v| (v, KeySource::Env))
+    }
+}
+
+/// Shows the first and last characters of a key, such as `sk-a…f3k2`.
+pub fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 8 {
+        return "••••".into();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_keys() {
+        assert_eq!(mask_key("sk-ant-1234567890abcd"), "sk-a…abcd");
+        assert_eq!(mask_key("short"), "••••");
+    }
+
+    #[test]
+    fn default_config_round_trips() {
+        let cfg = Config::default();
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.model, cfg.model);
+    }
+}

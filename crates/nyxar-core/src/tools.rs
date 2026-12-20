@@ -1,0 +1,508 @@
+//! Built-in tools the model can call.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::diff::{DiffSummary, diff};
+use crate::permissions::ToolKind;
+use nyxar_providers::ToolSpec;
+
+const MAX_OUTPUT_CHARS: usize = 30_000;
+const MAX_READ_LINES: usize = 2_000;
+
+pub struct ToolDef {
+    pub name: &'static str,
+    pub kind: ToolKind,
+    pub description: &'static str,
+    pub schema: Value,
+}
+
+impl ToolDef {
+    pub fn spec(&self) -> ToolSpec {
+        ToolSpec { name: self.name.into(), description: self.description.into(), input_schema: self.schema.clone() }
+    }
+}
+
+pub fn builtin_tools() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: "read_file",
+            kind: ToolKind::Read,
+            description: "Read a text file. Returns numbered lines. Use offset and limit for large files.",
+            schema: json!({"type": "object", "properties": {
+                "path": {"type": "string", "description": "File path, absolute or relative to the working directory"},
+                "offset": {"type": "integer", "description": "First line to read, from 1"},
+                "limit": {"type": "integer", "description": "Number of lines to read"}
+            }, "required": ["path"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "write_file",
+            kind: ToolKind::Edit,
+            description: "Create a file or replace its whole content. Prefer edit_file for changes to existing files.",
+            schema: json!({"type": "object", "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"}
+            }, "required": ["path", "content"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "edit_file",
+            kind: ToolKind::Edit,
+            description: "Replace exact text in a file. old_string must occur exactly once unless replace_all is true. Read the file first.",
+            schema: json!({"type": "object", "properties": {
+                "path": {"type": "string"},
+                "old_string": {"type": "string", "description": "Exact text to replace, including indentation"},
+                "new_string": {"type": "string"},
+                "replace_all": {"type": "boolean"}
+            }, "required": ["path", "old_string", "new_string"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "glob",
+            kind: ToolKind::Read,
+            description: "Find files by glob pattern such as **/*.rs. Respects .gitignore. Newest first.",
+            schema: json!({"type": "object", "properties": {
+                "pattern": {"type": "string"},
+                "path": {"type": "string", "description": "Folder to search, default the working directory"}
+            }, "required": ["pattern"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "grep",
+            kind: ToolKind::Read,
+            description: "Search file contents with a regular expression. Respects .gitignore. Returns path:line: text.",
+            schema: json!({"type": "object", "properties": {
+                "pattern": {"type": "string"},
+                "path": {"type": "string"},
+                "glob": {"type": "string", "description": "Only files matching this glob, such as *.ts"},
+                "ignore_case": {"type": "boolean"},
+                "max_results": {"type": "integer"}
+            }, "required": ["pattern"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "bash",
+            kind: ToolKind::Shell,
+            description: "Run a shell command in the working directory (PowerShell on Windows, sh elsewhere). Returns exit code and output.",
+            schema: json!({"type": "object", "properties": {
+                "command": {"type": "string"},
+                "timeout_secs": {"type": "integer", "description": "Default 120, at most 600"}
+            }, "required": ["command"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "web_fetch",
+            kind: ToolKind::Network,
+            description: "Fetch a web page or API URL and return its text.",
+            schema: json!({"type": "object", "properties": {
+                "url": {"type": "string"}
+            }, "required": ["url"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "todo_write",
+            kind: ToolKind::Read,
+            description: "Keep a task list for multi-step work. Send the whole list each time; status is pending, in_progress or completed.",
+            schema: json!({"type": "object", "properties": {
+                "todos": {"type": "array", "items": {"type": "object", "properties": {
+                    "content": {"type": "string"},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}
+                }, "required": ["content", "status"], "additionalProperties": false}}
+            }, "required": ["todos"], "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "task",
+            kind: ToolKind::Read,
+            description: "Hand a self-contained research task to a sub-agent with read-only tools. It returns a report. Use it to search widely without filling your own context.",
+            schema: json!({"type": "object", "properties": {
+                "description": {"type": "string", "description": "Three to five words"},
+                "prompt": {"type": "string", "description": "Everything the sub-agent needs to know"}
+            }, "required": ["description", "prompt"], "additionalProperties": false}),
+        },
+    ]
+}
+
+/// What a tool returned.
+#[derive(Debug, Default)]
+pub struct ToolOutput {
+    pub content: String,
+    pub is_error: bool,
+    /// One line for the transcript, such as "Read 142 lines".
+    pub summary: String,
+    pub diff: Option<DiffSummary>,
+}
+
+impl ToolOutput {
+    pub fn ok(content: impl Into<String>, summary: impl Into<String>) -> Self {
+        Self { content: content.into(), summary: summary.into(), ..Default::default() }
+    }
+    pub fn err(msg: impl Into<String>) -> Self {
+        let m = msg.into();
+        Self { summary: m.lines().next().unwrap_or_default().to_string(), content: m, is_error: true, diff: None }
+    }
+}
+
+pub fn resolve(cwd: &Path, p: &str) -> PathBuf {
+    let path = Path::new(p);
+    if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) }
+}
+
+fn truncate(s: String, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s;
+    }
+    let head: String = s.chars().take(max).collect();
+    format!("{head}\n… [output truncated]")
+}
+
+/// A short description of a call for the transcript, such as `src/main.rs`.
+pub fn call_summary(name: &str, input: &Value, cwd: &Path) -> String {
+    let rel = |p: &str| {
+        let full = resolve(cwd, p);
+        full.strip_prefix(cwd).map(|r| r.display().to_string()).unwrap_or_else(|_| p.to_string())
+    };
+    let s = |k: &str| input[k].as_str().unwrap_or_default();
+    match name {
+        "read_file" | "write_file" | "edit_file" => rel(s("path")),
+        "glob" => s("pattern").to_string(),
+        "grep" => format!("\"{}\"", s("pattern")),
+        "bash" => s("command").to_string(),
+        "web_fetch" => s("url").to_string(),
+        "task" => s("description").to_string(),
+        "todo_write" => format!("{} items", input["todos"].as_array().map_or(0, Vec::len)),
+        _ => {
+            let t = input.to_string();
+            t.chars().take(80).collect()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ReadIn {
+    path: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+#[derive(Deserialize)]
+struct WriteIn {
+    path: String,
+    content: String,
+}
+#[derive(Deserialize)]
+struct EditIn {
+    path: String,
+    old_string: String,
+    new_string: String,
+    #[serde(default)]
+    replace_all: bool,
+}
+#[derive(Deserialize)]
+struct GlobIn {
+    pattern: String,
+    path: Option<String>,
+}
+#[derive(Deserialize)]
+struct GrepIn {
+    pattern: String,
+    path: Option<String>,
+    glob: Option<String>,
+    #[serde(default)]
+    ignore_case: bool,
+    max_results: Option<usize>,
+}
+#[derive(Deserialize)]
+pub struct BashIn {
+    pub command: String,
+    pub timeout_secs: Option<u64>,
+}
+#[derive(Deserialize)]
+struct FetchIn {
+    url: String,
+}
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct Todo {
+    pub content: String,
+    pub status: String,
+}
+#[derive(Deserialize)]
+struct TodoIn {
+    todos: Vec<Todo>,
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(input: &Value) -> Result<T> {
+    // Streamed inputs can arrive cut off; never run a tool on a partial input.
+    serde_json::from_value(input.clone()).map_err(|e| anyhow!("Invalid input for this tool: {e}. Send the call again with complete arguments."))
+}
+
+/// Files touched by a call, for checkpoints.
+pub fn touched_path(name: &str, input: &Value, cwd: &Path) -> Option<PathBuf> {
+    match name {
+        "write_file" | "edit_file" => input["path"].as_str().map(|p| resolve(cwd, p)),
+        _ => None,
+    }
+}
+
+pub fn read_file(input: &Value, cwd: &Path) -> Result<ToolOutput> {
+    let a: ReadIn = parse(input)?;
+    let path = resolve(cwd, &a.path);
+    let bytes = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    if bytes.iter().take(8000).any(|&b| b == 0) {
+        bail!("{} looks like a binary file", path.display());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let start = a.offset.unwrap_or(1).max(1);
+    let limit = a.limit.unwrap_or(MAX_READ_LINES).min(MAX_READ_LINES);
+    let mut out = String::new();
+    let mut n = 0;
+    let total = text.lines().count();
+    for (i, line) in text.lines().enumerate().skip(start - 1).take(limit) {
+        let line: String = line.chars().take(2000).collect();
+        out.push_str(&format!("{:>6}\t{}\n", i + 1, line));
+        n += 1;
+    }
+    if total == 0 {
+        out.push_str("(empty file)");
+    } else if start - 1 + n < total {
+        out.push_str(&format!("… {} more lines; read again with offset {}", total - (start - 1 + n), start + n));
+    }
+    Ok(ToolOutput::ok(out, format!("Read {n} lines")))
+}
+
+pub fn write_file(input: &Value, cwd: &Path) -> Result<ToolOutput> {
+    let a: WriteIn = parse(input)?;
+    let path = resolve(cwd, &a.path);
+    let old = std::fs::read_to_string(&path).ok();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &a.content).with_context(|| format!("cannot write {}", path.display()))?;
+    let d = diff(old.as_deref().unwrap_or(""), &a.content, 2);
+    let summary = match old {
+        Some(_) => format!("{} additions, {} removals", d.added, d.removed),
+        None => format!("Created with {} lines", a.content.lines().count()),
+    };
+    Ok(ToolOutput { content: format!("Wrote {}", path.display()), summary, diff: Some(d), is_error: false })
+}
+
+pub fn edit_file(input: &Value, cwd: &Path) -> Result<ToolOutput> {
+    let a: EditIn = parse(input)?;
+    let path = resolve(cwd, &a.path);
+    let old = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    if a.old_string.is_empty() {
+        bail!("old_string is empty; use write_file to create a file");
+    }
+    // Match Windows line endings when the model sent \n.
+    let (needle, replacement) = if !old.contains(&a.old_string) && old.contains("\r\n") {
+        (a.old_string.replace('\n', "\r\n"), a.new_string.replace('\n', "\r\n"))
+    } else {
+        (a.old_string.clone(), a.new_string.clone())
+    };
+    let count = old.matches(&needle).count();
+    if count == 0 {
+        bail!("old_string was not found in {}. Read the file and copy the text exactly.", path.display());
+    }
+    if count > 1 && !a.replace_all {
+        bail!("old_string occurs {count} times in {}. Add surrounding lines to make it unique, or set replace_all.", path.display());
+    }
+    let new = if a.replace_all { old.replace(&needle, &replacement) } else { old.replacen(&needle, &replacement, 1) };
+    std::fs::write(&path, &new)?;
+    let d = diff(&old, &new, 2);
+    Ok(ToolOutput {
+        content: format!("Edited {}", path.display()),
+        summary: format!("{} additions, {} removals", d.added, d.removed),
+        diff: Some(d),
+        is_error: false,
+    })
+}
+
+fn walker(root: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(root).hidden(false).filter_entry(|e| e.file_name() != ".git").build()
+}
+
+pub fn glob(input: &Value, cwd: &Path) -> Result<ToolOutput> {
+    let a: GlobIn = parse(input)?;
+    let root = a.path.as_deref().map(|p| resolve(cwd, p)).unwrap_or_else(|| cwd.to_path_buf());
+    let matcher = globset::GlobBuilder::new(&a.pattern).literal_separator(false).build()?.compile_matcher();
+    let mut hits: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for e in walker(&root).flatten() {
+        if !e.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let rel = e.path().strip_prefix(&root).unwrap_or(e.path());
+        if matcher.is_match(rel) || matcher.is_match(e.file_name()) {
+            let t = e.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
+            hits.push((t, rel.to_path_buf()));
+        }
+    }
+    hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+    let n = hits.len();
+    let list: Vec<String> = hits.into_iter().take(200).map(|(_, p)| p.display().to_string()).collect();
+    let mut out = list.join("\n");
+    if n > 200 {
+        out.push_str(&format!("\n… {} more", n - 200));
+    }
+    if n == 0 {
+        out = "No files found".into();
+    }
+    Ok(ToolOutput::ok(out, format!("Found {n} files")))
+}
+
+pub fn grep(input: &Value, cwd: &Path) -> Result<ToolOutput> {
+    let a: GrepIn = parse(input)?;
+    let root = a.path.as_deref().map(|p| resolve(cwd, p)).unwrap_or_else(|| cwd.to_path_buf());
+    let re = regex::RegexBuilder::new(&a.pattern).case_insensitive(a.ignore_case).build()?;
+    let filter = match &a.glob {
+        Some(g) => Some(globset::Glob::new(g)?.compile_matcher()),
+        None => None,
+    };
+    let max = a.max_results.unwrap_or(200).min(1000);
+    let mut out = Vec::new();
+    let mut files = 0;
+    let paths: Vec<PathBuf> = if root.is_file() {
+        vec![root.clone()]
+    } else {
+        walker(&root).flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect()
+    };
+    'files: for path in paths {
+        if let Some(f) = &filter
+            && !f.is_match(path.file_name().unwrap_or_default())
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let rel = path.strip_prefix(cwd).unwrap_or(&path).display().to_string();
+        let mut hit = false;
+        for (i, line) in text.lines().enumerate() {
+            if re.is_match(line) {
+                hit = true;
+                let l: String = line.chars().take(300).collect();
+                out.push(format!("{rel}:{}: {}", i + 1, l.trim_end()));
+                if out.len() >= max {
+                    files += 1;
+                    break 'files;
+                }
+            }
+        }
+        if hit {
+            files += 1;
+        }
+    }
+    let n = out.len();
+    let body = if n == 0 { "No matches".to_string() } else { out.join("\n") };
+    Ok(ToolOutput::ok(body, format!("{n} matches in {files} files")))
+}
+
+pub async fn bash(input: &Value, cwd: &Path) -> Result<ToolOutput> {
+    let a: BashIn = parse(input)?;
+    let timeout = Duration::from_secs(a.timeout_secs.unwrap_or(120).clamp(1, 600));
+    let mut cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &a.command]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", &a.command]);
+        c
+    };
+    cmd.current_dir(cwd).kill_on_drop(true).stdin(std::process::Stdio::null());
+    let out = match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(r) => r.context("could not start the shell")?,
+        Err(_) => return Ok(ToolOutput::err(format!("Command timed out after {}s", timeout.as_secs()))),
+    };
+    let code = out.status.code().unwrap_or(-1);
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.trim().is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    let text = truncate(text.trim_end().to_string(), MAX_OUTPUT_CHARS);
+    let first = text.lines().last().unwrap_or("").chars().take(100).collect::<String>();
+    let summary = if code == 0 {
+        if first.is_empty() { "Done".to_string() } else { first }
+    } else {
+        format!("Exit code {code}")
+    };
+    Ok(ToolOutput {
+        content: format!("Exit code: {code}\n{text}"),
+        is_error: code != 0,
+        summary,
+        diff: None,
+    })
+}
+
+pub async fn web_fetch(input: &Value) -> Result<ToolOutput> {
+    let a: FetchIn = parse(input)?;
+    if !(a.url.starts_with("http://") || a.url.starts_with("https://")) {
+        bail!("Only http and https URLs can be fetched");
+    }
+    let resp = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent(concat!("nyxar/", env!("CARGO_PKG_VERSION")))
+        .build()?
+        .get(&a.url)
+        .send()
+        .await?;
+    let status = resp.status();
+    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let body = resp.text().await?;
+    let text = if ctype.contains("html") { html_to_text(&body) } else { body };
+    let text = truncate(text, 40_000);
+    Ok(ToolOutput {
+        summary: format!("{status} · {} chars", text.len()),
+        content: format!("HTTP {status}\n{text}"),
+        is_error: !status.is_success(),
+        diff: None,
+    })
+}
+
+/// A rough HTML to text conversion: drops scripts, styles and tags.
+fn html_to_text(html: &str) -> String {
+    let re_block = regex::Regex::new(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</(script|style|noscript|svg)>").unwrap();
+    let re_br = regex::Regex::new(r"(?i)<(br|/p|/div|/li|/h[1-6]|/tr)[^>]*>").unwrap();
+    let re_tag = regex::Regex::new(r"(?s)<[^>]+>").unwrap();
+    let re_ws = regex::Regex::new(r"\n\s*\n+").unwrap();
+    let s = re_block.replace_all(html, "");
+    let s = re_br.replace_all(&s, "\n");
+    let s = re_tag.replace_all(&s, "");
+    let s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'");
+    re_ws.replace_all(s.trim(), "\n\n").to_string()
+}
+
+pub fn todo_write(input: &Value) -> Result<(ToolOutput, Vec<Todo>)> {
+    let a: TodoIn = parse(input)?;
+    let done = a.todos.iter().filter(|t| t.status == "completed").count();
+    let out = ToolOutput::ok("Task list updated", format!("{done}/{} done", a.todos.len()));
+    Ok((out, a.todos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_requires_unique_match() {
+        let dir = std::env::temp_dir().join(format!("nyxar-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "x\ny\nx\n").unwrap();
+        let r = edit_file(&json!({"path": "a.txt", "old_string": "x", "new_string": "z"}), &dir);
+        assert!(r.is_err());
+        let r = edit_file(&json!({"path": "a.txt", "old_string": "y", "new_string": "Y"}), &dir).unwrap();
+        assert_eq!(r.diff.unwrap().added, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x\nY\nx\n");
+        let r = read_file(&json!({"path": "a.txt"}), &dir).unwrap();
+        assert!(r.content.contains("2\tY"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rejects_partial_input() {
+        assert!(read_file(&json!({"offset": 2}), Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn strips_html() {
+        let t = html_to_text("<html><script>x()</script><p>Hello&amp;bye</p></html>");
+        assert_eq!(t, "Hello&bye");
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "nyxar-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+dirs = "7.0.0"
+keyring = "4.2.0"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"

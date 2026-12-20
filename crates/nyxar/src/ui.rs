@@ -1,0 +1,567 @@
+//! Drawing the interface.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
+
+use nyxar_core::context_window;
+use nyxar_core::diff::DiffKind;
+
+use crate::app::{App, Entry, Overlay, PickKind, display_name};
+use crate::i18n::t;
+use crate::text::{ellipsize, markdown, tokens, wrap_plain};
+use crate::theme::{SPINNER, logo};
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    let th = app.theme;
+    let width = area.width as usize;
+
+    // Input box height grows with the text, up to 10 rows.
+    let inner_w = width.saturating_sub(6).max(10);
+    let (in_lines, cursor) = app.input.layout(inner_w);
+    let input_h = (in_lines.len().clamp(1, 10) + 2) as u16;
+    let suggestions = app.suggestions();
+    let sugg_h = suggestions.len().min(8) as u16;
+    let todo_h = if app.is_running() && !app.todos.is_empty() { app.todos.len().min(6) as u16 } else { 0 };
+    let status_h = 1;
+    let busy_h = if app.is_running() { 1 } else { 0 };
+
+    let [chat_area, todo_area, busy_area, input_area, sugg_area, status_area] = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(todo_h),
+        Constraint::Length(busy_h),
+        Constraint::Length(input_h),
+        Constraint::Length(sugg_h),
+        Constraint::Length(status_h),
+    ])
+    .areas(area);
+
+    // ----- transcript -----
+    let lines = transcript(app, chat_area.width as usize);
+    let h = chat_area.height as usize;
+    let max_scroll = lines.len().saturating_sub(h);
+    app.scroll = app.scroll.min(max_scroll);
+    let start = lines.len().saturating_sub(h + app.scroll);
+    let visible: Vec<Line> = lines.into_iter().skip(start).take(h).collect();
+    // Anchor to the bottom like a terminal.
+    let pad = h.saturating_sub(visible.len());
+    let chat_rect = Rect { y: chat_area.y + pad as u16, height: (visible.len() as u16).min(chat_area.height), ..chat_area };
+    f.render_widget(Paragraph::new(visible), chat_rect);
+    if app.scroll > 0 {
+        let label = format!(" ↓ {} more · end ", app.scroll);
+        let w = label.width() as u16;
+        let r = Rect { x: chat_area.right().saturating_sub(w + 1), y: chat_area.bottom().saturating_sub(1), width: w, height: 1 };
+        f.render_widget(Paragraph::new(Span::styled(label, th.selected())), r);
+    }
+
+    // ----- todos -----
+    if todo_h > 0 {
+        let lines: Vec<Line> = app
+            .todos
+            .iter()
+            .take(6)
+            .map(|td| {
+                let (mark, style) = match td.status.as_str() {
+                    "completed" => ("■", th.faint().add_modifier(Modifier::CROSSED_OUT)),
+                    "in_progress" => ("▶", th.bold()),
+                    _ => ("□", th.dim()),
+                };
+                Line::from(vec![Span::styled(format!("  {mark} "), th.dim()), Span::styled(td.content.clone(), style)])
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), todo_area);
+    }
+
+    // ----- busy line -----
+    if busy_h > 0 {
+        let secs = app.turn_started.elapsed().as_secs();
+        let word = match &app.streaming_tool {
+            Some(n) => format!("{} {}", t("Working"), display_name(n)),
+            None if app.thinking => t("Thinking").to_string(),
+            None => t("Working").to_string(),
+        };
+        let phase = (app.tick % 30) as f32 / 30.0;
+        let mut spans = vec![Span::styled(format!(" {} ", SPINNER[(app.tick as usize) % SPINNER.len()]), th.bold())];
+        spans.extend(th.shimmer(&format!("{word}…"), phase));
+        let mut extra = format!("  {secs}s · {}", t("esc to interrupt"));
+        if !app.queue.is_empty() {
+            extra.push_str(&format!(" · {} {}", app.queue.len(), t("queued")));
+        }
+        spans.push(Span::styled(extra, th.faint()));
+        f.render_widget(Paragraph::new(Line::from(spans)), busy_area);
+    }
+
+    // ----- input -----
+    let border_style = if app.status.mode == nyxar_core::PermissionMode::Plan { th.s(th.dim) } else { th.s(th.border) };
+    let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(border_style);
+    let inner = block.inner(input_area);
+    f.render_widget(block, input_area);
+    let scroll_rows = cursor.0.saturating_sub(inner.height as usize - 1);
+    let mut rows: Vec<Line> = Vec::new();
+    if app.input.is_empty() {
+        rows.push(Line::from(vec![Span::styled("› ", th.bold()), Span::styled(t("Ask nyxar anything · / commands · @ files · ! shell"), th.faint())]));
+    } else {
+        let text = app.input.text();
+        let shell = text.starts_with('!');
+        for (i, l) in in_lines.iter().enumerate().skip(scroll_rows).take(inner.height as usize) {
+            let prefix = if i == 0 { if shell { "! " } else { "› " } } else { "  " };
+            rows.push(Line::from(vec![Span::styled(prefix, th.bold()), Span::styled(l.clone(), th.text())]));
+        }
+    }
+    f.render_widget(Paragraph::new(rows), inner);
+    if matches!(app.overlay, Overlay::None) {
+        f.set_cursor_position(Position {
+            x: inner.x + 2 + cursor.1 as u16,
+            y: inner.y + (cursor.0 - scroll_rows) as u16,
+        });
+    }
+
+    // ----- suggestions -----
+    if sugg_h > 0 {
+        let sel = app.suggest_sel.min(suggestions.len() - 1);
+        let lines: Vec<Line> = suggestions
+            .iter()
+            .take(8)
+            .enumerate()
+            .map(|(i, (v, d))| {
+                let style = if i == sel { th.bold() } else { th.dim() };
+                let mark = if i == sel { "  ▸ " } else { "    " };
+                Line::from(vec![
+                    Span::styled(mark, th.bold()),
+                    Span::styled(format!("{:<18}", v), style),
+                    Span::styled(d.clone(), th.faint()),
+                ])
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), sugg_area);
+    }
+
+    // ----- status line -----
+    f.render_widget(Paragraph::new(status_line(app, width)), status_area);
+
+    // ----- overlays -----
+    match &app.overlay {
+        Overlay::None => {}
+        Overlay::Permission(_) => draw_permission(f, app, area),
+        Overlay::Picker(_) => draw_picker(f, app, area),
+        Overlay::Login(_) => draw_login(f, app, area),
+        Overlay::Text { .. } => draw_text(f, app, area),
+    }
+}
+
+fn status_line(app: &App, width: usize) -> Line<'static> {
+    let th = app.theme;
+    let s = &app.status;
+    let cwd = app.cwd.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let mut left = vec![Span::raw(" ")];
+    left.extend(th.gradient("nyxar"));
+    left.push(Span::styled(format!("  {}", s.model), th.text()));
+    left.push(Span::styled(format!(" · {}", s.effort), th.faint()));
+    left.push(Span::styled(format!("  {cwd}"), th.dim()));
+    if let Some(b) = &app.branch {
+        left.push(Span::styled(format!(" ⎇ {b}"), th.faint()));
+    }
+    if !app.title.is_empty() {
+        left.push(Span::styled(format!("  {}", ellipsize(&app.title, 30)), th.faint()));
+    }
+    let window = context_window(&s.model);
+    let frac = s.context as f64 / window as f64;
+    let mut right: Vec<Span<'static>> = Vec::new();
+    let mode = match s.mode {
+        nyxar_core::PermissionMode::Ask => None,
+        m => Some(m.label()),
+    };
+    if let Some(m) = mode {
+        right.push(Span::styled(format!("{m}  "), th.selected()));
+        right.push(Span::raw(" "));
+    }
+    right.extend(th.bar(frac, 8));
+    right.push(Span::styled(format!(" {}", tokens(s.context)), th.dim()));
+    right.push(Span::styled(format!("  ${:.2} ", s.cost), th.text()));
+    let lw: usize = left.iter().map(|s| s.content.width()).sum();
+    let rw: usize = right.iter().map(|s| s.content.width()).sum();
+    let gap = width.saturating_sub(lw + rw);
+    if lw + rw > width {
+        return Line::from(right);
+    }
+    let mut v = left;
+    v.push(Span::raw(" ".repeat(gap)));
+    v.extend(right);
+    Line::from(v)
+}
+
+/// All transcript lines for the current width.
+fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
+    let th = app.theme;
+    let w = width.saturating_sub(2).max(20);
+    let mut out: Vec<Line<'static>> = Vec::new();
+    for e in &app.entries {
+        match e {
+            Entry::Banner => {
+                out.push(Line::raw(""));
+                out.extend(logo(&th));
+                out.push(Line::raw(""));
+                let mut l = vec![Span::raw("  ")];
+                l.push(Span::styled(format!("v{}", env!("CARGO_PKG_VERSION")), th.dim()));
+                l.push(Span::styled(format!("  ·  {}  ·  {}", app.status.model, app.cwd.display()), th.faint()));
+                out.push(Line::from(l));
+                out.push(Line::from(Span::styled("  /help for keys and commands · /login to add a key · /model to switch", th.faint())));
+                out.push(Line::raw(""));
+            }
+            Entry::User(text) => {
+                out.push(Line::raw(""));
+                let style = th.bold();
+                out.extend(wrap_plain(text, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
+            }
+            Entry::Assistant(text) => {
+                out.push(Line::raw(""));
+                out.extend(markdown(text.trim_end(), &th, w, vec![Span::styled("● ", th.bold())], vec![Span::raw("  ")]));
+            }
+            Entry::Thinking(text) => {
+                out.push(Line::raw(""));
+                if app.expand {
+                    let st = th.faint().add_modifier(Modifier::ITALIC);
+                    out.extend(wrap_plain(text.trim(), st, w, vec![Span::styled("∴ ", th.faint())], vec![Span::raw("  ")]));
+                } else {
+                    let first = text.trim().lines().next().unwrap_or("").to_string();
+                    out.push(Line::from(vec![
+                        Span::styled("∴ ", th.faint()),
+                        Span::styled(ellipsize(&first, w.saturating_sub(16)), th.faint().add_modifier(Modifier::ITALIC)),
+                        Span::styled("  ctrl+o", th.faint()),
+                    ]));
+                }
+            }
+            Entry::Tool { name, summary, done, diff, .. } => {
+                out.push(Line::raw(""));
+                let (dot, dot_style) = match done {
+                    None => (SPINNER[(app.tick as usize) % SPINNER.len()], th.bold()),
+                    Some((true, _)) => ("●", th.text()),
+                    Some((false, _)) => ("●", th.faint()),
+                };
+                let mut head = vec![Span::styled(format!("{dot} "), dot_style), Span::styled(display_name(name), th.bold())];
+                if !summary.is_empty() {
+                    head.push(Span::styled(format!("({})", ellipsize(summary, w.saturating_sub(display_name(name).width() + 6))), th.dim()));
+                }
+                out.push(Line::from(head));
+                if let Some((ok, result)) = done {
+                    let style = if *ok { th.dim() } else { th.text().add_modifier(Modifier::BOLD) };
+                    let res = if *ok { result.clone() } else { format!("✗ {result}") };
+                    out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), Span::styled(ellipsize(&res, w.saturating_sub(6)), style)]));
+                }
+                if let Some(d) = diff {
+                    let limit = if app.expand { usize::MAX } else { 14 };
+                    for (i, dl) in d.lines.iter().enumerate() {
+                        if i >= limit {
+                            out.push(Line::from(Span::styled(
+                                format!("       … {} more lines · ctrl+o to expand", d.lines.len() - limit),
+                                th.faint(),
+                            )));
+                            break;
+                        }
+                        out.push(diff_line(app, dl, w));
+                    }
+                }
+            }
+            Entry::Notice(n) => {
+                out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), Span::styled(n.clone(), th.dim())]));
+            }
+            Entry::Error(e) => {
+                out.push(Line::raw(""));
+                out.extend(wrap_plain(e, th.text(), w, vec![Span::styled("✗ ", th.bold())], vec![Span::raw("  ")]));
+            }
+            Entry::Shell { command, output } => {
+                out.push(Line::raw(""));
+                out.push(Line::from(vec![Span::styled("! ", th.bold()), Span::styled(command.clone(), th.bold())]));
+                match output {
+                    None => out.push(Line::from(Span::styled("  ⎿  running…", th.faint()))),
+                    Some((_, text)) => {
+                        let all: Vec<&str> = text.lines().collect();
+                        let limit = if app.expand { all.len() } else { 12 };
+                        for l in all.iter().take(limit) {
+                            out.push(Line::from(vec![Span::styled("  │ ", th.faint()), Span::styled(ellipsize(l, w - 4), th.dim())]));
+                        }
+                        if all.len() > limit {
+                            out.push(Line::from(Span::styled(format!("  … {} more lines", all.len() - limit), th.faint())));
+                        }
+                    }
+                }
+            }
+            Entry::Aside { title, body } => {
+                out.push(Line::raw(""));
+                let mut head = vec![Span::raw("  ")];
+                head.extend(th.gradient(&format!("── {title} ")));
+                head.push(Span::styled("─".repeat(w.saturating_sub(title.width() + 6)), th.faint()));
+                out.push(Line::from(head));
+                out.extend(markdown(body.trim(), &th, w, vec![Span::raw("  ")], vec![Span::raw("  ")]));
+            }
+        }
+    }
+    out
+}
+
+fn diff_line(app: &App, dl: &nyxar_core::diff::DiffLine, w: usize) -> Line<'static> {
+    let th = app.theme;
+    let num = dl.line_no.map(|n| format!("{n:>5} ")).unwrap_or_else(|| "      ".into());
+    let text = ellipsize(&dl.text.replace('\t', "    "), w.saturating_sub(10));
+    match dl.kind {
+        DiffKind::Added => {
+            let style = if th.plain { Style::default() } else { Style::default().fg(th.bright).bg(th.add_bg) };
+            let fill = w.saturating_sub(8 + num.len() + text.width());
+            Line::from(vec![
+                Span::raw("   "),
+                Span::styled(num, th.faint()),
+                Span::styled(format!("+ {text}{}", " ".repeat(fill)), style),
+            ])
+        }
+        DiffKind::Removed => {
+            let style = if th.plain { Style::default() } else { Style::default().fg(th.del_fg).bg(th.del_bg) };
+            let fill = w.saturating_sub(8 + num.len() + text.width());
+            Line::from(vec![
+                Span::raw("   "),
+                Span::styled(num, th.faint()),
+                Span::styled(format!("- {text}{}", " ".repeat(fill)), style.add_modifier(Modifier::CROSSED_OUT)),
+            ])
+        }
+        DiffKind::Context => Line::from(vec![Span::raw("   "), Span::styled(num, th.faint()), Span::styled(format!("  {text}"), th.dim())]),
+        DiffKind::Gap => Line::from(Span::styled("         ⋯", th.faint())),
+    }
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width.saturating_sub(2));
+    let h = h.min(area.height.saturating_sub(2));
+    Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
+}
+
+fn panel<'a>(app: &App, title: &str) -> Block<'a> {
+    let th = app.theme;
+    let mut t = vec![Span::raw(" ")];
+    t.extend(th.gradient(title));
+    t.push(Span::raw(" "));
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(th.s(th.dim))
+        .title(Line::from(t))
+}
+
+fn draw_permission(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::Permission(p) = &app.overlay else { return };
+    let th = app.theme;
+    let w = area.width.saturating_sub(4).min(100);
+    let detail_lines: Vec<&str> = p.req.detail.lines().collect();
+    let shown = detail_lines.len().min(12);
+    let h = (shown + 10) as u16;
+    let r = Rect { x: area.x + 2, y: area.bottom().saturating_sub(h + 1), width: w, height: h };
+    f.render_widget(Clear, r);
+    let block = panel(app, t("Permission"));
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let iw = inner.width as usize;
+    let mut lines = vec![Line::from(vec![
+        Span::styled(display_name(&p.req.tool), th.bold()),
+        Span::styled(format!("  {}", ellipsize(&p.req.summary, iw.saturating_sub(20))), th.text()),
+    ])];
+    lines.push(Line::raw(""));
+    for l in detail_lines.iter().take(shown) {
+        lines.push(Line::from(vec![Span::styled("│ ", th.faint()), Span::styled(ellipsize(l, iw - 2), th.dim())]));
+    }
+    if detail_lines.len() > shown {
+        lines.push(Line::from(Span::styled(format!("… {} more lines", detail_lines.len() - shown), th.faint())));
+    }
+    lines.push(Line::raw(""));
+    let opts = [t("Allow once"), t("Allow for this session"), t("Deny and tell nyxar what to do instead")];
+    for (i, o) in opts.iter().enumerate() {
+        let sel = i == p.sel;
+        let style = if sel { th.selected() } else { th.text() };
+        lines.push(Line::from(vec![Span::styled(if sel { " ▸ " } else { "   " }, th.bold()), Span::styled(format!(" {}. {o} ", i + 1), style)]));
+    }
+    if let Some(note) = &p.note {
+        lines.push(Line::from(vec![Span::styled("   › ", th.bold()), Span::styled(format!("{note}▏"), th.text())]));
+    } else {
+        lines.push(Line::from(Span::styled(format!("   {}", t("↑↓ select · enter confirm · esc deny")), th.faint())));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::Picker(p) = &app.overlay else { return };
+    let th = app.theme;
+    let r = centered(area, 96, area.height.saturating_sub(4).min(30));
+    f.render_widget(Clear, r);
+    let block = panel(app, &p.title);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let iw = inner.width as usize;
+
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled("⌕ ", th.dim()),
+        if p.filter.is_empty() { Span::styled(t("search"), th.faint()) } else { Span::styled(format!("{}▏", p.filter), th.text()) },
+    ]));
+    if p.kind == PickKind::Model {
+        let mut e = vec![Span::styled(format!("{}  ", t("Effort")), th.dim())];
+        for l in ["low", "medium", "high", "xhigh", "max"] {
+            if l == app.status.effort {
+                e.push(Span::styled(format!(" {l} "), th.selected()));
+            } else {
+                e.push(Span::styled(format!(" {l} "), th.faint()));
+            }
+        }
+        e.push(Span::styled("  ←→", th.faint()));
+        lines.push(Line::from(e));
+    }
+    lines.push(Line::raw(""));
+
+    let visible = p.visible();
+    let list_h = (inner.height as usize).saturating_sub(lines.len() + 2);
+    let top = p.sel.saturating_sub(list_h.saturating_sub(1));
+    let mut last_group = String::new();
+    let mut used = 0;
+    if visible.is_empty() {
+        let msg = if p.loading > 0 { t("Loading models…") } else if p.kind == PickKind::Resume { t("No sessions yet") } else { "—" };
+        lines.push(Line::from(Span::styled(format!("  {msg}"), th.faint())));
+    }
+    for (row, &idx) in visible.iter().enumerate().skip(top) {
+        if used >= list_h {
+            break;
+        }
+        let it = &p.items[idx];
+        if p.kind == PickKind::Model {
+            let label = it.group.split('\u{0}').nth(1).unwrap_or(&it.group).to_string();
+            if label != last_group {
+                if used + 2 > list_h {
+                    break;
+                }
+                lines.push(Line::from(Span::styled(label.to_uppercase(), th.faint().add_modifier(Modifier::BOLD))));
+                last_group = label;
+                used += 1;
+            }
+        }
+        let sel = row == p.sel;
+        let current = p.kind == PickKind::Model && it.key == app.status.model && it.group.starts_with(&app.status.provider);
+        let mark = if sel { "▸ " } else if current { "● " } else { "  " };
+        let lw = (iw * 55 / 100).max(20);
+        let label = ellipsize(&it.label, lw.saturating_sub(4));
+        let pad = lw.saturating_sub(label.width() + 2);
+        let ls = if sel { th.selected() } else { th.text() };
+        let mut spans = vec![Span::styled(mark, th.bold()), Span::styled(format!("{label}{}", " ".repeat(pad)), ls)];
+        spans.push(Span::styled(ellipsize(&it.detail, iw.saturating_sub(lw + 1)), th.dim()));
+        lines.push(Line::from(spans));
+        used += 1;
+    }
+    if p.loading > 0 && !visible.is_empty() {
+        lines.push(Line::from(Span::styled(format!("  {}", t("Loading models…")), th.faint())));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+    let hint = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner };
+    f.render_widget(Paragraph::new(Span::styled(ellipsize(&p.hint, iw), th.faint())), hint);
+}
+
+fn draw_login(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::Login(form) = &app.overlay else { return };
+    let th = app.theme;
+    let h = (form.fields.len() * 3 + 8) as u16;
+    let r = centered(area, 72, h);
+    f.render_widget(Clear, r);
+    let block = panel(app, &form.title);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let iw = inner.width as usize;
+    let mut lines = vec![Line::raw("")];
+    for (i, fld) in form.fields.iter().enumerate() {
+        let focus = i == form.focus;
+        lines.push(Line::from(Span::styled(fld.label.clone(), if focus { th.bold() } else { th.dim() })));
+        let shown = if fld.masked && !fld.value.is_empty() {
+            let n = fld.value.chars().count();
+            let tail: String = fld.value.chars().skip(n.saturating_sub(4)).collect();
+            format!("{}{}", "•".repeat(n.saturating_sub(4).min(iw.saturating_sub(10))), tail)
+        } else {
+            fld.value.clone()
+        };
+        let caret = if focus { "▏" } else { "" };
+        let style = if focus { th.text() } else { th.dim() };
+        lines.push(Line::from(vec![Span::styled("› ", th.bold()), Span::styled(format!("{}{caret}", ellipsize(&shown, iw - 4)), style)]));
+        lines.push(Line::raw(""));
+    }
+    if let Some(m) = &form.message {
+        lines.extend(wrap_plain(m, th.dim(), iw, vec![], vec![]));
+    }
+    lines.push(Line::from(Span::styled(t("Stored in the system keychain, never in plain text"), th.faint())));
+    lines.push(Line::from(Span::styled("enter save · ctrl+t test · tab next field · esc back", th.faint())));
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_text(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::Text { title, body, scroll } = &app.overlay else { return };
+    let th = app.theme;
+    let r = centered(area, 100, area.height.saturating_sub(4));
+    f.render_widget(Clear, r);
+    let block = panel(app, title);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let lines: Vec<Line> = body.lines().map(|l| Line::from(Span::styled(l.to_string(), th.text()))).collect();
+    let h = inner.height.saturating_sub(1) as usize;
+    let s = (*scroll).min(lines.len().saturating_sub(h));
+    let visible: Vec<Line> = lines.into_iter().skip(s).take(h).collect();
+    f.render_widget(Paragraph::new(visible), inner);
+    let hint = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner };
+    f.render_widget(Paragraph::new(Span::styled("↑↓ scroll · esc close", th.faint())), hint);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{App, Entry};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn dump(term: &Terminal<TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        let mut s = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                s.push_str(buf[(x, y)].symbol());
+            }
+            s.push('\n');
+        }
+        s
+    }
+
+    #[tokio::test]
+    async fn renders_chat_and_overlays() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let mut cfg = nyxar_config::Config::default();
+        cfg.providers = nyxar_config::builtin_providers();
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        app.overlay = Overlay::None;
+        app.entries.push(Entry::User("fix the parser bug".into()));
+        app.entries.push(Entry::Assistant("Found it. The **lexer** drops the last `token`.".into()));
+        let d = nyxar_core::diff::diff("a\nb\nc\n", "a\nB\nc\n", 1);
+        app.entries.push(Entry::Tool {
+            id: "1".into(),
+            name: "edit_file".into(),
+            summary: "src/lexer.rs".into(),
+            done: Some((true, "Updated src/lexer.rs with 1 addition and 1 removal".into())),
+            diff: Some(d),
+        });
+        let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let screen = dump(&term);
+        println!("{screen}");
+        assert!(screen.contains("fix the parser bug"));
+        assert!(screen.contains("Update"));
+        assert!(screen.contains("claude-opus-5-5"));
+
+        app.open_login();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let screen = dump(&term);
+        println!("{screen}");
+        assert!(screen.contains("Custom endpoint"));
+    }
+}

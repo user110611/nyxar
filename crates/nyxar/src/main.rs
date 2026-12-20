@@ -1,0 +1,322 @@
+//! nyxar: an agentic coding CLI for any LLM.
+
+mod app;
+mod commands;
+mod doctor;
+mod i18n;
+mod input;
+mod text;
+mod theme;
+mod ui;
+
+use std::io::Write;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, EventStream};
+use futures::StreamExt;
+use nyxar_config::Config;
+use nyxar_core::{Agent, AgentEvent, Decision, PermissionMode};
+use nyxar_store::Store;
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use app::{App, UiMsg, make_provider};
+
+#[derive(Parser)]
+#[command(name = "nyxar", version, about = "Agentic coding CLI for any LLM")]
+struct Cli {
+    /// Run one prompt without the interface and print the answer.
+    #[arg(short = 'p', long = "print")]
+    print: Option<String>,
+    /// With -p: print events as JSON lines.
+    #[arg(long)]
+    json: bool,
+    /// Continue the latest session in this folder.
+    #[arg(short = 'c', long = "continue")]
+    cont: bool,
+    /// Resume a session by id.
+    #[arg(short = 'r', long)]
+    resume: Option<String>,
+    /// Model to use, e.g. claude-opus-5-5.
+    #[arg(short = 'm', long)]
+    model: Option<String>,
+    /// Provider id from the config, e.g. anthropic, openai, ollama.
+    #[arg(long)]
+    provider: Option<String>,
+    /// Profile from the config.
+    #[arg(long)]
+    profile: Option<String>,
+    /// ask, auto, plan or bypass.
+    #[arg(long = "permission-mode")]
+    permission_mode: Option<String>,
+    /// Reasoning effort: low, medium, high, xhigh, max.
+    #[arg(long)]
+    effort: Option<String>,
+    /// Stop when this session has cost this many US dollars.
+    #[arg(long)]
+    budget: Option<f64>,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Check keys, network and MCP servers.
+    Doctor,
+    /// Install the latest version from GitHub with cargo.
+    Update,
+    /// List recent sessions.
+    Sessions,
+    /// Print the config file path.
+    Config,
+}
+
+const REPO: &str = "https://github.com/user110611/nyxar";
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let first_run = !Config::exists();
+    let mut cfg = Config::load()?;
+    if let Some(p) = &cli.profile {
+        cfg.apply_profile(p)?;
+    }
+    if let Some(p) = &cli.provider {
+        cfg.provider = p.clone();
+    }
+    if let Some(m) = &cli.model {
+        cfg.model = m.clone();
+    }
+    if let Some(m) = &cli.permission_mode {
+        cfg.permission_mode = m.clone();
+    }
+    if let Some(e) = &cli.effort {
+        cfg.effort = e.clone();
+    }
+    if cli.budget.is_some() {
+        cfg.budget_usd = cli.budget;
+    }
+    if first_run && std::env::var("LANG").is_ok_and(|l| l.starts_with("ru")) {
+        cfg.language = "ru".into();
+    }
+
+    match cli.command {
+        Some(Cmd::Doctor) => {
+            print!("{}", doctor::run(&cfg).await);
+            return Ok(());
+        }
+        Some(Cmd::Update) => {
+            println!("cargo install --git {REPO} nyxar --locked --force");
+            let status = std::process::Command::new("cargo")
+                .args(["install", "--git", REPO, "nyxar", "--locked", "--force"])
+                .status()
+                .context("cargo not found; install Rust from https://rustup.rs")?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        Some(Cmd::Config) => {
+            println!("{}", Config::path()?.display());
+            return Ok(());
+        }
+        Some(Cmd::Sessions) => {
+            let store = open_store()?;
+            for s in store.list("", None, 30)? {
+                println!("{}  {:<40}  {}  {}", &s.id[..8], text::ellipsize(&s.title, 40), s.updated_at.format("%Y-%m-%d %H:%M"), s.cwd);
+            }
+            return Ok(());
+        }
+        None => {}
+    }
+
+    let cwd = std::env::current_dir()?;
+    let store = open_store()?;
+
+    if let Some(prompt) = cli.print {
+        return headless(cfg, store, cwd, prompt, cli.json, cli.cont).await;
+    }
+
+    if first_run {
+        // Write the defaults so the user has a file to edit.
+        let _ = cfg.save();
+    }
+    run_tui(cfg, store, cwd, cli.cont, cli.resume, first_run).await
+}
+
+fn open_store() -> Result<Store> {
+    Store::open(&Config::data_dir()?.join("sessions.db"))
+}
+
+async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool, resume: Option<String>, first_run: bool) -> Result<()> {
+    let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiMsg>();
+    let mut app = App::new(cfg, store, cwd.clone(), ui_tx);
+    if first_run && matches!(app.overlay, app::Overlay::None) {
+        app.open_login();
+    }
+    if let Some(id) = resume {
+        let full = app.store.list("", None, 1000)?.into_iter().find(|s| s.id.starts_with(&id)).map(|s| s.id);
+        match full {
+            Some(id) => app.resume(&id).await,
+            None => eprintln!("no session {id}"),
+        }
+    } else if cont && let Some(s) = app.store.latest_in(&cwd.display().to_string())? {
+        app.resume(&s.id).await;
+    }
+
+    let mut terminal = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
+    let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
+    if enhanced {
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::event::PushKeyboardEnhancementFlags(crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+    }
+
+    let mut events = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(90));
+    let result: Result<()> = async {
+        loop {
+            terminal.draw(|f| ui::draw(f, &mut app))?;
+            tokio::select! {
+                ev = events.next() => match ev {
+                    Some(Ok(e)) => app.on_event(e).await,
+                    Some(Err(e)) => return Err(e.into()),
+                    None => break,
+                },
+                Some(msg) = ui_rx.recv() => {
+                    app.on_msg(msg);
+                    // Drain whatever else arrived, to draw once.
+                    while let Ok(m) = ui_rx.try_recv() {
+                        app.on_msg(m);
+                    }
+                }
+                _ = tick.tick() => {
+                    if app.is_running() || matches!(&app.overlay, app::Overlay::Picker(p) if p.loading > 0) {
+                        app.tick = app.tick.wrapping_add(1);
+                    }
+                }
+            }
+            if app.quit {
+                break;
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if enhanced {
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
+    }
+    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+    ratatui::restore();
+    if let Some(id) = &app.session_id {
+        println!("nyxar · session {} · resume with: nyxar -r {}", if app.title.is_empty() { "saved" } else { &app.title }, &id[..8]);
+    }
+    result
+}
+
+/// `nyxar -p`: one prompt, no interface. Tools that need permission are
+/// denied unless the permission mode allows them.
+async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: String, json_out: bool, cont: bool) -> Result<()> {
+    let provider = make_provider(&cfg, &cfg.provider)?;
+    let mut agent = Agent::new(provider, &cfg.provider, &cfg.model, cwd.clone());
+    agent.effort = cfg.effort.clone();
+    agent.mode = PermissionMode::parse(&cfg.permission_mode);
+    agent.allow_commands = cfg.allow_commands.clone();
+    agent.hooks = cfg.hooks.clone();
+    agent.budget_usd = cfg.budget_usd;
+
+    let mut session = None;
+    if cont && let Some(s) = store.latest_in(&cwd.display().to_string())? {
+        agent.messages = store.load_messages(&s.id)?;
+        agent.rebuild_checkpoints();
+        session = Some(s.id);
+    }
+    let session_id = match session {
+        Some(id) => id,
+        None => store.create_session(&cwd.display().to_string(), &nyxar_core::prompt::git_branch(&cwd).unwrap_or_default(), &cfg.provider, &cfg.model)?,
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let message = nyxar_providers::user_text(&prompt);
+    let run = tokio::spawn(async move {
+        agent.run(message, tx).await;
+        agent
+    });
+
+    let mut final_text = String::new();
+    let mut stdout = std::io::stdout();
+    let mut code = 0;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentEvent::Text(t) => {
+                if json_out {
+                    final_text.push_str(&t);
+                } else {
+                    print!("{t}");
+                    let _ = stdout.flush();
+                }
+            }
+            AgentEvent::Permission(req) => {
+                if json_out {
+                    println!("{}", json!({"type": "permission_denied", "tool": req.tool, "summary": req.summary}));
+                } else {
+                    eprintln!("\n[denied {}: {} — use --permission-mode auto or bypass]", req.tool, req.summary);
+                }
+                let _ = req.reply.send(Decision::Deny(Some("Not allowed in non-interactive mode.".into())));
+            }
+            AgentEvent::ToolStart { name, summary, .. } => {
+                if json_out {
+                    println!("{}", json!({"type": "tool_start", "tool": name, "summary": summary}));
+                } else {
+                    eprintln!("\n· {name} {summary}");
+                }
+            }
+            AgentEvent::ToolEnd { name, ok, summary, .. } => {
+                if json_out {
+                    println!("{}", json!({"type": "tool_end", "tool": name, "ok": ok, "summary": summary}));
+                }
+            }
+            AgentEvent::Message(m) => {
+                let _ = store.append_message(&session_id, &m);
+            }
+            AgentEvent::HistoryReplaced(ms) => {
+                let _ = store.replace_messages(&session_id, &ms);
+            }
+            AgentEvent::Usage { turn, cost_usd, .. } => {
+                let _ = store.add_usage(&session_id, turn.input_tokens + turn.cache_read_tokens, turn.output_tokens, cost_usd);
+            }
+            AgentEvent::Error(e) => {
+                code = 1;
+                if json_out {
+                    println!("{}", json!({"type": "error", "message": e}));
+                } else {
+                    eprintln!("\nerror: {e}");
+                }
+            }
+            AgentEvent::Notice(n) if !json_out => eprintln!("\n{n}"),
+            _ => {}
+        }
+    }
+    let agent = run.await?;
+    if json_out {
+        println!(
+            "{}",
+            json!({
+                "type": "result",
+                "session_id": session_id,
+                "text": final_text,
+                "cost_usd": agent.total_cost,
+                "input_tokens": agent.total_usage.input_tokens,
+                "output_tokens": agent.total_usage.output_tokens,
+            })
+        );
+    } else {
+        println!();
+    }
+    if let Some(t) = nyxar_core::generate_title(&agent.provider, cfg.small_model.as_deref().unwrap_or(&agent.model), &prompt).await {
+        let _ = store.set_title(&session_id, &t);
+    }
+    std::process::exit(code);
+}

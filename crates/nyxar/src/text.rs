@@ -1,0 +1,264 @@
+//! Wrapping styled text and a light Markdown renderer.
+
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
+
+use crate::theme::Theme;
+
+/// Packs styled words into lines no wider than `width`. The first line starts
+/// with `first`, the others with `rest`.
+pub fn wrap(
+    pieces: &[(String, Style)],
+    width: usize,
+    first: Vec<Span<'static>>,
+    rest: Vec<Span<'static>>,
+) -> Vec<Line<'static>> {
+    let pw = |p: &Vec<Span<'static>>| p.iter().map(|s| s.content.width()).sum::<usize>();
+    let mut lines = Vec::new();
+    let mut cur: Vec<Span<'static>> = first.clone();
+    let mut cur_w = pw(&first);
+    let rest_w = pw(&rest);
+    let max = width.max(rest_w + 10);
+    let mut line_has_text = false;
+
+    for (text, style) in pieces {
+        // Split into words, keeping the spaces with them.
+        let mut tokens: Vec<String> = Vec::new();
+        let mut buf = String::new();
+        for ch in text.chars() {
+            buf.push(ch);
+            if ch == ' ' {
+                tokens.push(std::mem::take(&mut buf));
+            }
+        }
+        if !buf.is_empty() {
+            tokens.push(buf);
+        }
+        for tok in tokens {
+            let w = tok.width();
+            if line_has_text && cur_w + tok.trim_end().width() > max {
+                if let Some(last) = cur.last_mut() {
+                    let trimmed = last.content.trim_end().to_string();
+                    last.content = trimmed.into();
+                }
+                lines.push(Line::from(std::mem::take(&mut cur)));
+                cur = rest.clone();
+                cur_w = rest_w;
+                line_has_text = false;
+                if tok.trim().is_empty() {
+                    continue;
+                }
+            }
+            // A single word longer than the line: hard-break it.
+            if cur_w + w > max && w > max - rest_w {
+                let mut chunk = String::new();
+                for ch in tok.chars() {
+                    let cw = UnicodeWidthStr::width(ch.to_string().as_str());
+                    if cur_w + chunk.width() + cw > max {
+                        cur.push(Span::styled(std::mem::take(&mut chunk), *style));
+                        lines.push(Line::from(std::mem::take(&mut cur)));
+                        cur = rest.clone();
+                        cur_w = rest_w;
+                    }
+                    chunk.push(ch);
+                }
+                cur_w += chunk.width();
+                cur.push(Span::styled(chunk, *style));
+                line_has_text = true;
+                continue;
+            }
+            cur_w += w;
+            cur.push(Span::styled(tok, *style));
+            line_has_text = true;
+        }
+    }
+    lines.push(Line::from(cur));
+    lines
+}
+
+/// Wraps plain text, keeping its own line breaks.
+pub fn wrap_plain(text: &str, style: Style, width: usize, first: Vec<Span<'static>>, rest: Vec<Span<'static>>) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    for (i, l) in text.split('\n').enumerate() {
+        let f = if i == 0 { first.clone() } else { rest.clone() };
+        out.extend(wrap(&[(l.to_string(), style)], width, f, rest.clone()));
+    }
+    out
+}
+
+/// Splits one line of Markdown into styled pieces: **bold**, `code`, *italic*.
+fn inline(line: &str, theme: &Theme, base: Style) -> Vec<(String, Style)> {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    let mut bold = false;
+    let mut code = false;
+    let mut italic = false;
+    let style_for = |bold: bool, code: bool, italic: bool| {
+        let mut s = if code { theme.s(theme.code) } else { base };
+        if bold {
+            s = s.add_modifier(Modifier::BOLD).fg(theme.bright);
+            if theme.plain {
+                s = Style::default().add_modifier(Modifier::BOLD);
+            }
+        }
+        if italic {
+            s = s.add_modifier(Modifier::ITALIC);
+        }
+        s
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '`' {
+            out.push((std::mem::take(&mut buf), style_for(bold, code, italic)));
+            code = !code;
+            i += 1;
+            continue;
+        }
+        if !code && c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            out.push((std::mem::take(&mut buf), style_for(bold, code, italic)));
+            bold = !bold;
+            i += 2;
+            continue;
+        }
+        if !code && c == '*' && (italic || (i + 1 < chars.len() && chars[i + 1] != ' ')) && (i == 0 || chars[i - 1] == ' ' || italic) {
+            out.push((std::mem::take(&mut buf), style_for(bold, code, italic)));
+            italic = !italic;
+            i += 1;
+            continue;
+        }
+        buf.push(c);
+        i += 1;
+    }
+    out.push((buf, style_for(bold, code, italic)));
+    out.retain(|(t, _)| !t.is_empty());
+    out
+}
+
+/// Renders Markdown as terminal lines.
+pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static>>, rest: Vec<Span<'static>>) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut in_code = false;
+    let mut first_prefix = Some(first);
+    let mut take_prefix = |rest: &Vec<Span<'static>>| first_prefix.take().unwrap_or_else(|| rest.clone());
+    for raw in text.split('\n') {
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            let lang = trimmed.trim_start_matches('`').trim();
+            if in_code && !lang.is_empty() {
+                let mut p = take_prefix(&rest);
+                p.push(Span::styled(format!("  {lang}"), theme.faint()));
+                out.push(Line::from(p));
+            } else if !in_code {
+                // closing fence: nothing
+            } else {
+                let _ = take_prefix(&rest);
+            }
+            continue;
+        }
+        if in_code {
+            let mut p = take_prefix(&rest);
+            p.push(Span::styled("  │ ", theme.faint()));
+            p.push(Span::styled(raw.to_string(), theme.s(theme.code)));
+            out.push(Line::from(p));
+            continue;
+        }
+        if let Some(h) = trimmed.strip_prefix("#") {
+            let h = h.trim_start_matches('#').trim();
+            let p = take_prefix(&rest);
+            let mut spans = p;
+            spans.extend(theme.gradient(h).into_iter().map(|s| {
+                let st = s.style.add_modifier(Modifier::BOLD);
+                Span::styled(s.content, st)
+            }));
+            out.push(Line::from(spans));
+            continue;
+        }
+        let indent = raw.len() - trimmed.len();
+        if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            let mut p = take_prefix(&rest);
+            let pad = " ".repeat(indent);
+            p.push(Span::raw(format!("{pad}• ")));
+            let mut r = rest.clone();
+            r.push(Span::raw(format!("{pad}  ")));
+            out.extend(wrap(&inline(item, theme, theme.text()), width, p, r));
+            continue;
+        }
+        if trimmed.starts_with("|") && trimmed.ends_with('|') {
+            let mut p = take_prefix(&rest);
+            let is_rule = trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+            if is_rule {
+                p.push(Span::styled("─".repeat(trimmed.chars().count().min(width)), theme.faint()));
+            } else {
+                p.push(Span::styled(raw.to_string(), theme.text()));
+            }
+            out.push(Line::from(p));
+            continue;
+        }
+        let p = take_prefix(&rest);
+        if raw.trim().is_empty() {
+            out.push(Line::from(p));
+            continue;
+        }
+        out.extend(wrap(&inline(raw, theme, theme.text()), width, p, rest.clone()));
+    }
+    out
+}
+
+/// Shortens text to `max` display columns with an ellipsis.
+pub fn ellipsize(s: &str, max: usize) -> String {
+    if s.width() <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for ch in s.chars() {
+        if out.width() + 2 > max {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// Formats a token count as 950, 12.3k or 1.2M.
+pub fn tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_to_width() {
+        let lines = wrap(&[("one two three four five".into(), Style::default())], 10, vec![], vec![]);
+        assert!(lines.len() >= 2);
+        for l in &lines {
+            assert!(l.width() <= 10, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn parses_inline_markdown() {
+        let t = Theme::dark();
+        let p = inline("a **b** `c`", &t, t.text());
+        let texts: Vec<_> = p.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(texts, vec!["a ", "b", " ", "c"]);
+    }
+
+    #[test]
+    fn formats_tokens() {
+        assert_eq!(tokens(950), "950");
+        assert_eq!(tokens(12_300), "12.3k");
+    }
+}
