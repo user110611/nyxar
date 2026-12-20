@@ -320,3 +320,6 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     }
     std::process::exit(code);
 }
+
+#[cfg(test)]
+mod shot;

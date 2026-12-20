@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(s.list("billing", None, 10).unwrap().len(), 0);
         let f = s.fork_session(&id).unwrap();
         assert_eq!(s.load_messages(&f).unwrap().len(), 1);
-        assert_eq!(s.latest_in("/p").unwrap().is_some(), true);
+        assert!(s.latest_in("/p").unwrap().is_some());
         s.delete_session(&id).unwrap();
         assert!(s.get(&id).unwrap().is_none());
     }

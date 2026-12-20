@@ -1,0 +1,259 @@
+//! Renders real interface frames to SVG for the README.
+//!
+//! Run with `NYXAR_SCREENSHOTS=1 cargo test -p nyxar screenshots`; the
+//! files go to `assets/`. The frames come from the same drawing code as the
+//! app, with staged example content.
+
+use std::fmt::Write;
+use std::path::PathBuf;
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
+use serde_json::json;
+
+use crate::app::{App, Entry, Overlay, PermissionPrompt, PickItem, PickKind, Picker};
+use nyxar_core::{PermissionMode, PermissionRequest};
+
+const CW: f32 = 9.0;
+const CH: f32 = 19.0;
+const PAD: f32 = 22.0;
+const BG: &str = "#0c0c0c";
+const FG: &str = "#e5e5e5";
+
+fn hex(c: Color, default: &str) -> String {
+    match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Color::White => "#ffffff".into(),
+        Color::Black => "#000000".into(),
+        _ => default.into(),
+    }
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Turns a terminal buffer into an SVG image. Block characters become
+/// rectangles so the logo and bars stay crisp in any font.
+pub fn to_svg(buf: &Buffer) -> String {
+    let w = buf.area.width as f32 * CW + PAD * 2.0;
+    let h = buf.area.height as f32 * CH + PAD * 2.0;
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="'JetBrains Mono','Cascadia Mono','SF Mono',Menlo,Consolas,monospace" font-size="15">"#
+    );
+    let _ = write!(s, r#"<rect width="{w}" height="{h}" rx="12" fill="{BG}"/>"#);
+    let mut text = String::new();
+    for y in 0..buf.area.height {
+        let py = PAD + y as f32 * CH;
+        let mut x = 0;
+        while x < buf.area.width {
+            let cell = &buf[(x, y)];
+            let sym = cell.symbol();
+            let fg = hex(cell.fg, FG);
+            let px = PAD + x as f32 * CW;
+            let is_block = matches!(sym, "█" | "▀" | "▄" | "░");
+            if cell.bg != Color::Reset && is_block {
+                let _ = write!(s, r#"<rect x="{px}" y="{py}" width="{:.1}" height="{CH}" fill="{}"/>"#, CW + 0.3, hex(cell.bg, BG));
+            }
+            match sym {
+                "█" => {
+                    let _ = write!(s, r#"<rect x="{px}" y="{py}" width="{:.1}" height="{:.1}" fill="{fg}"/>"#, CW + 0.3, CH + 0.3);
+                    x += 1;
+                    continue;
+                }
+                "▀" | "▄" => {
+                    let top = if sym == "▀" { py } else { py + CH / 2.0 };
+                    let _ = write!(s, r#"<rect x="{px}" y="{top}" width="{:.1}" height="{:.1}" fill="{fg}"/>"#, CW + 0.3, CH / 2.0 + 0.3);
+                    x += 1;
+                    continue;
+                }
+                "░" => {
+                    let _ = write!(s, r#"<rect x="{px}" y="{:.1}" width="{CW}" height="{:.1}" fill="{fg}" opacity="0.35"/>"#, py + 3.0, CH - 6.0);
+                    x += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            // A run of cells with the same style becomes one text element.
+            let mods = cell.modifier;
+            let mut run = String::new();
+            let start = x;
+            while x < buf.area.width {
+                let c = &buf[(x, y)];
+                if c.fg != cell.fg || c.bg != cell.bg || c.modifier != mods || matches!(c.symbol(), "█" | "▀" | "▄" | "░") {
+                    break;
+                }
+                run.push_str(c.symbol());
+                x += 1;
+            }
+            if cell.bg != Color::Reset {
+                let _ = write!(
+                    s,
+                    r#"<rect x="{px}" y="{py}" width="{:.1}" height="{CH}" fill="{}"/>"#,
+                    (x - start) as f32 * CW + 0.3,
+                    hex(cell.bg, BG)
+                );
+            }
+            if run.trim().is_empty() {
+                continue;
+            }
+            let mut attrs = format!(r#" fill="{fg}""#);
+            if mods.contains(Modifier::BOLD) {
+                attrs.push_str(r#" font-weight="700""#);
+            }
+            if mods.contains(Modifier::ITALIC) {
+                attrs.push_str(r#" font-style="italic""#);
+            }
+            if mods.contains(Modifier::CROSSED_OUT) {
+                attrs.push_str(r#" text-decoration="line-through""#);
+            }
+            let len = (x - start) as f32 * CW;
+            let _ = write!(
+                text,
+                r#"<text x="{:.1}" y="{:.1}" textLength="{len:.1}" lengthAdjust="spacingAndGlyphs" xml:space="preserve"{attrs}>{}</text>"#,
+                PAD + start as f32 * CW,
+                py + CH * 0.74,
+                esc(&run)
+            );
+        }
+    }
+    s.push_str(&text);
+    s.push_str("</svg>\n");
+    s
+}
+
+fn demo_app() -> App {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let store = nyxar_store::Store::open_in_memory().unwrap();
+    let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
+    let mut app = App::new(cfg, store, PathBuf::from("~/code/tokenizer"), tx);
+    app.overlay = Overlay::None;
+    app.theme = crate::theme::Theme::dark();
+    app.entries.retain(|e| matches!(e, Entry::Banner));
+    app.branch = Some("main".into());
+    app.title = "Fix off-by-one in lexer".into();
+    app.status.cost = 0.42;
+    app.status.context = 48_300;
+    app
+}
+
+fn chat(app: &mut App) {
+    app.entries.push(Entry::User("the lexer drops the last token when the input has no trailing newline, fix it and add a test".into()));
+    app.entries.push(Entry::Thinking("The loop condition probably stops one character early. Read the lexer first.".into()));
+    app.entries.push(Entry::Tool {
+        id: "1".into(),
+        name: "grep".into(),
+        summary: "\"fn next_token\" in src".into(),
+        done: Some((true, "2 matches in 1 file".into())),
+        diff: None,
+    });
+    app.entries.push(Entry::Tool {
+        id: "2".into(),
+        name: "read_file".into(),
+        summary: "src/lexer.rs".into(),
+        done: Some((true, "Read 184 lines".into())),
+        diff: None,
+    });
+    let old = "    pub fn tokens(mut self) -> Vec<Token> {\n        let mut out = Vec::new();\n        while self.pos < self.src.len() - 1 {\n            out.push(self.next_token());\n        }\n        out\n";
+    let new = "    pub fn tokens(mut self) -> Vec<Token> {\n        let mut out = Vec::new();\n        while self.pos < self.src.len() {\n            out.push(self.next_token());\n        }\n        out\n";
+    let mut d = nyxar_core::diff::diff(old, new, 2);
+    for l in &mut d.lines {
+        l.line_no = l.line_no.map(|n| n + 41);
+    }
+    app.entries.push(Entry::Tool {
+        id: "3".into(),
+        name: "edit_file".into(),
+        summary: "src/lexer.rs".into(),
+        done: Some((true, "Updated src/lexer.rs with 1 addition and 1 removal".into())),
+        diff: Some(d),
+    });
+    app.entries.push(Entry::Tool {
+        id: "4".into(),
+        name: "bash".into(),
+        summary: "cargo test lexer".into(),
+        done: Some((true, "test result: ok. 12 passed; 0 failed".into())),
+        diff: None,
+    });
+    app.entries.push(Entry::Assistant(
+        "Fixed. The loop in `tokens()` stopped at `len() - 1`, so the last character never reached `next_token`. \
+         Added **`lexes_input_without_newline`** to the tests; all 12 pass."
+            .into(),
+    ));
+}
+
+fn render(app: &mut App, w: u16, h: u16) -> String {
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| crate::ui::draw(f, app)).unwrap();
+    to_svg(term.backend().buffer())
+}
+
+#[tokio::test]
+async fn screenshots() {
+    if std::env::var_os("NYXAR_SCREENSHOTS").is_none() {
+        return;
+    }
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+
+    // 1. A finished turn.
+    let mut app = demo_app();
+    chat(&mut app);
+    std::fs::write(out.join("screenshot-chat.svg"), render(&mut app, 104, 38)).unwrap();
+
+    // 2. The model picker.
+    let mut app = demo_app();
+    let mut items: Vec<PickItem> = nyxar_providers::anthropic_models("anthropic")
+        .into_iter()
+        .map(|m| PickItem {
+            key: m.id.clone(),
+            label: m.id.clone(),
+            detail: format!("{:<16}{:<6}{}", m.note, m.context, m.tier),
+            group: "anthropic\u{0}Anthropic".into(),
+        })
+        .collect();
+    for (id, note) in [("qwen2.5-coder:32b", "local"), ("llama3.1:8b", "local")] {
+        items.push(PickItem { key: id.into(), label: id.into(), detail: format!("{note:<16}"), group: "ollama\u{0}Local · Ollama".into() });
+    }
+    app.overlay = Overlay::Picker(Picker::new(
+        PickKind::Model,
+        "Select model",
+        items,
+        "↑↓ select · ←→ effort · enter apply · ctrl+d set as default · esc close",
+    ));
+    std::fs::write(out.join("screenshot-models.svg"), render(&mut app, 104, 30)).unwrap();
+
+    // 3. A permission prompt while the agent works.
+    let mut app = demo_app();
+    app.status.mode = PermissionMode::Ask;
+    app.entries.push(Entry::User("release 0.2: bump the version, update the changelog, tag it".into()));
+    app.entries.push(Entry::Tool {
+        id: "1".into(),
+        name: "edit_file".into(),
+        summary: "Cargo.toml".into(),
+        done: Some((true, "Updated Cargo.toml with 1 addition and 1 removal".into())),
+        diff: None,
+    });
+    app.todos = serde_json::from_value(json!([
+        {"content": "Bump version to 0.2.0", "status": "completed"},
+        {"content": "Update CHANGELOG.md", "status": "completed"},
+        {"content": "Create tag v0.2.0", "status": "in_progress"},
+        {"content": "Push the tag", "status": "pending"}
+    ]))
+    .unwrap();
+    app.running = Some(tokio::spawn(std::future::pending::<()>()));
+    let (reply, _r) = tokio::sync::oneshot::channel();
+    app.overlay = Overlay::Permission(PermissionPrompt {
+        req: PermissionRequest {
+            tool: "bash".into(),
+            summary: "git tag -a v0.2.0 -m \"nyxar 0.2.0\"".into(),
+            detail: "git tag -a v0.2.0 -m \"nyxar 0.2.0\"\n\nCreates an annotated tag on the current commit.".into(),
+            reply,
+        },
+        sel: 0,
+        note: None,
+    });
+    std::fs::write(out.join("screenshot-permission.svg"), render(&mut app, 104, 30)).unwrap();
+}

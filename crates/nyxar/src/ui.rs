@@ -323,7 +323,9 @@ fn diff_line(app: &App, dl: &nyxar_core::diff::DiffLine, w: usize) -> Line<'stat
             Line::from(vec![
                 Span::raw("   "),
                 Span::styled(num, th.faint()),
-                Span::styled(format!("- {text}{}", " ".repeat(fill)), style.add_modifier(Modifier::CROSSED_OUT)),
+                Span::styled("- ", style),
+                Span::styled(text, style.add_modifier(Modifier::CROSSED_OUT)),
+                Span::styled(" ".repeat(fill), style),
             ])
         }
         DiffKind::Context => Line::from(vec![Span::raw("   "), Span::styled(num, th.faint()), Span::styled(format!("  {text}"), th.dim())]),
@@ -536,8 +538,7 @@ mod tests {
     async fn renders_chat_and_overlays() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let store = nyxar_store::Store::open_in_memory().unwrap();
-        let mut cfg = nyxar_config::Config::default();
-        cfg.providers = nyxar_config::builtin_providers();
+        let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
         let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
         app.overlay = Overlay::None;
         app.entries.push(Entry::User("fix the parser bug".into()));

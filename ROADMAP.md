@@ -17,6 +17,7 @@
 - `/btw` (побочный вопрос вне контекста), `/compare` (две модели на один вопрос)
 - `nyxar -p` и `--json` для скриптов, `nyxar doctor`, `nyxar update`, `nyxar sessions`
 - Темы (темная, светлая), `NO_COLOR`, звуковое уведомление по окончании, английский и русский интерфейс
+- Готовые сборки для Windows, Linux и macOS в GitHub Releases, установщики `install.ps1` (с ярлыком в меню Пуск) и `install.sh`
 
 ## Частично
 
@@ -32,4 +33,4 @@
 - Локальный семантический индекс кода
 - MCP через HTTP/SSE и OAuth для MCP
 - Песочница для shell-команд
-- Готовые бинарники в релизах GitHub и установка через npm, brew, winget
+- Установка через npm, brew, winget, scoop
