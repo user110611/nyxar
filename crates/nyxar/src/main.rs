@@ -10,6 +10,7 @@ mod doctor;
 mod i18n;
 mod input;
 mod keys;
+mod pet;
 mod settings;
 mod text;
 mod theme;

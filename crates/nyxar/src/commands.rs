@@ -46,6 +46,7 @@ const BUILTIN: &[(&str, &str, &str)] = &[
     ("lang", "Interface language: en, ru", "Язык интерфейса: en, ru"),
     ("doctor", "Check keys, network and MCP", "Проверить ключи, сеть и MCP"),
     ("update", "Install the new version and restart in this session", "Поставить новую версию и вернуться в эту сессию"),
+    ("yux", "Pet the bat", "Погладить Юкса"),
     ("clear", "Clear the screen", "Очистить экран"),
     ("quit", "Exit nyxar", "Выйти из nyxar"),
 ];

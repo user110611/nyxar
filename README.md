@@ -20,10 +20,15 @@ Claude · OpenAI · Gemini · OpenRouter · Ollama · LM Studio · любой Op
   <img src="assets/screenshot-chat.svg" alt="nyxar: правка файла с diff" width="820">
 </p>
 
-nyxar читает и правит файлы, запускает команды, ищет по проекту и перед каждым рискованным шагом спрашивает разрешение. Один бинарник на Rust, без Node и Python. Черно-белый интерфейс в терминале.
+nyxar читает и правит файлы, запускает команды, ищет по проекту и перед каждым рискованным шагом спрашивает разрешение. Один бинарник на Rust, без Node и Python. Черно-белый интерфейс в терминале с цветными метками. И летучая мышь.
+
+<p align="center">
+  <img src="assets/yux.svg" alt="Юкс, летучая мышь nyxar: прилетает, ждет, думает, работает, просит разрешения, радуется, спит" width="720">
+</p>
 
 ## Возможности
 
+- **Юкс.** Летучая мышь сидит рядом с полем ввода и показывает, чем занят nyxar: думает, работает, ждет разрешения, радуется или устала от лимитов. Если долго не печатать, Юкс засыпает вниз головой. `/yux` гладит, `f2` отключает.
 - **Любая модель.** Claude (официальный SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, локальные Ollama и LM Studio, свой адрес. Модель и провайдер меняются на лету через `/model`.
 - **Ключи в системном хранилище.** `/login` кладет ключ в Windows Credential Manager, macOS Keychain или Secret Service, а не в файл.
 - **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого.
@@ -111,7 +116,7 @@ nyxar update                            # обновиться до послед
 
 ## Команды
 
-`/login` `/model` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/clear` `/quit`
+`/login` `/model` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/yux` `/clear` `/quit`
 
 Свои команды пишутся как Markdown-файлы в `.nyxar/commands/имя.md` (в проекте) или в папке конфига `commands/`. `$ARGUMENTS` заменяется текстом после команды.
 
@@ -133,6 +138,7 @@ small_model = "claude-haiku-5-5"   # для названий сессий
 mouse = true                   # прокрутка колесом
 paste_lines = 5                # вставки длиннее сворачиваются; 0 — никогда
 check_updates = true           # узнавать о новых версиях
+pet = true                     # летучая мышь Юкс рядом с полем ввода
 
 [profiles.cheap]
 model = "claude-haiku-5-5"
@@ -165,6 +171,7 @@ nyxar is an agentic coding CLI for any LLM, written in Rust. It reads and edits 
 - Screenshots and images: `alt+v` attaches the clipboard image, `alt+s` takes a screenshot, or drop a file onto the window.
 - Multi-line pastes arrive whole and send nothing by themselves; long ones fold into a label.
 - Settings menu on `f2`, help on `f1`.
+- Yux the bat sits next to the prompt and acts out what nyxar is doing; `/yux` pets the bat.
 - Color marks the state: green for done, red for failed, yellow for limits.
 - `/update` installs a new version and brings you back to the same session.
 - `@file` mentions, `!shell`, undo, input history, message queue.

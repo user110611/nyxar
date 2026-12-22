@@ -100,6 +100,8 @@ pub struct Config {
     pub paste_lines: usize,
     /// Ask GitHub from time to time whether there is a newer version.
     pub check_updates: bool,
+    /// Show Yux, the bat next to the prompt.
+    pub pet: bool,
     pub providers: BTreeMap<String, ProviderEntry>,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub profiles: BTreeMap<String, Profile>,
@@ -125,6 +127,7 @@ impl Default for Config {
             mouse: true,
             paste_lines: 5,
             check_updates: true,
+            pet: true,
             providers: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             profiles: BTreeMap::new(),

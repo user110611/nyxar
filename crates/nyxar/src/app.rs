@@ -29,6 +29,7 @@ use crate::commands::{self, Command};
 use crate::i18n::{self, t, tr};
 use crate::input::Input;
 use crate::keys::{is_altgr, latin};
+use crate::pet::{Mood, Pet};
 use crate::settings::{self, EFFORTS, Kind};
 use crate::theme::Theme;
 use crate::update;
@@ -235,6 +236,7 @@ pub struct App {
     pub thinking: bool,
     pub ui_tx: UnboundedSender<UiMsg>,
     pub tick: u64,
+    pub pet: Pet,
     pub scroll: usize,
     pub expand: bool,
     pub status: Status,
@@ -413,6 +415,7 @@ impl App {
             thinking: false,
             ui_tx,
             tick: 0,
+            pet: Pet::new(),
             scroll: 0,
             expand: false,
             status,
@@ -477,6 +480,7 @@ impl App {
     }
 
     fn error(&mut self, s: impl Into<String>) {
+        self.pet.play(Mood::Fail);
         self.entries.push(Entry::Error(s.into()));
     }
 
@@ -514,13 +518,30 @@ impl App {
                 }
             });
         }
+        let moved = self.cfg.pet && self.pet.update(self.mood(), Instant::now());
         let now = clip::change_count();
         if now != self.clip_seen {
             self.clip_seen = now;
             let had = std::mem::replace(&mut self.clip_image, clip::has_image());
-            return had != self.clip_image;
+            return moved || had != self.clip_image;
         }
-        false
+        moved
+    }
+
+    /// What Yux acts out while nothing special happens.
+    fn mood(&self) -> Mood {
+        let busy = |e: &Entry| matches!(e, Entry::Tool { done: None, .. } | Entry::Shell { output: None, .. });
+        if matches!(self.overlay, Overlay::Permission(_)) {
+            Mood::Ask
+        } else if self.streaming_tool.is_some() || self.entries.iter().rev().take(20).any(busy) {
+            Mood::Work
+        } else if self.is_running() {
+            if self.text_open { Mood::Talk } else { Mood::Think }
+        } else if !self.input.is_empty() && self.pet.touched_within(Duration::from_millis(1500)) {
+            Mood::Watch
+        } else {
+            Mood::Idle
+        }
     }
 
     // ----- suggestions -------------------------------------------------
@@ -563,6 +584,9 @@ impl App {
     // ----- terminal events ----------------------------------------------
 
     pub async fn on_event(&mut self, ev: Event) {
+        if matches!(ev, Event::Key(_) | Event::Paste(_)) {
+            self.pet.touch();
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(normalize(k)).await,
             Event::Paste(s) => {
@@ -760,6 +784,7 @@ impl App {
             self.input.set(&waiting.join("\n"));
         }
         self.warn(t("Interrupted"));
+        self.pet.play(Mood::Startle);
     }
 
     // ----- overlays ------------------------------------------------------
@@ -1739,6 +1764,7 @@ impl App {
     }
 
     fn run_shell(&mut self, command: String) {
+        self.pet.calm();
         self.entries.push(Entry::Shell { command: command.clone(), output: None });
         let tx = self.ui_tx.clone();
         let cwd = self.cwd.clone();
@@ -1754,6 +1780,7 @@ impl App {
 
     /// Starts a turn with a prompt, which may hold attachments.
     pub fn start_turn(&mut self, raw: String) {
+        self.pet.calm();
         let chips = &self.input.chips;
         let (mut message, problems) = attach::message(&self.cwd, &raw, chips);
         let text = chips.labels(&raw);
@@ -1848,6 +1875,7 @@ impl App {
             },
             UiMsg::Aside { title, body } => self.entries.push(Entry::Aside { title, body }),
             UiMsg::ShellDone { output, ok } => {
+                self.pet.play(if ok { Mood::Done } else { Mood::Fail });
                 let command = self
                     .entries
                     .iter_mut()
@@ -1954,9 +1982,13 @@ impl App {
             }
             AgentEvent::Todos(t) => self.todos = t,
             AgentEvent::Notice(n) => self.notice(n),
-            AgentEvent::Warning(w) => self.warn(w),
+            AgentEvent::Warning(w) => {
+                self.pet.play(Mood::Limit);
+                self.warn(w);
+            }
             AgentEvent::Error(e) => {
                 if is_limit(&e) {
+                    self.pet.play(Mood::Limit);
                     self.warn(e);
                 } else {
                     self.error(e);
@@ -1989,6 +2021,9 @@ impl App {
     }
 
     fn turn_done(&mut self) {
+        if !self.pet.is_sad() {
+            self.pet.play(Mood::Done);
+        }
         self.running = None;
         self.thinking = false;
         self.text_open = false;
@@ -2165,6 +2200,7 @@ impl App {
                 }
                 self.overlay = Overlay::Text { title: "Usage, last 30 days".into(), body, scroll: 0 };
             }
+            "yux" => self.pet.play(Mood::Love),
             "todos" => self.overlay = Overlay::Text { title: "Todos".into(), body: self.todos_text(), scroll: 0 },
             "diff" => self.run_shell("git --no-pager diff --stat; git status --short".into()),
             "commit" => self.start_turn(

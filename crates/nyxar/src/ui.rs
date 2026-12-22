@@ -12,6 +12,7 @@ use nyxar_core::diff::DiffKind;
 
 use crate::app::{App, Entry, Overlay, PickKind, Update, display_name};
 use crate::i18n::{plural, t, tr};
+use crate::pet;
 use crate::settings::{self, Kind};
 use crate::text::{ellipsize, markdown, tokens, wrap_plain};
 use crate::theme::{SPINNER, logo};
@@ -21,8 +22,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let th = app.theme;
     let width = area.width as usize;
 
+    // Yux sits to the right of the prompt if there is room.
+    app.pet.visible = app.cfg.pet && area.width >= 76 && area.height >= 14;
+    let pet_w = if app.pet.visible { pet::W as u16 + 1 } else { 0 };
+
     // Input box height grows with the text, up to 10 rows.
-    let inner_w = width.saturating_sub(6).max(10);
+    let inner_w = width.saturating_sub(6 + pet_w as usize).max(10);
     let (in_lines, cursor) = app.input.view(inner_w);
     let input_h = (in_lines.len().clamp(1, 10) + 2) as u16;
     let suggestions = app.suggestions();
@@ -33,7 +38,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         0
     };
     let status_h = 1;
-    let busy_h = if app.is_running() { 1 } else { 0 };
+    // Yux is one row taller than the prompt, so the row stays free for the bat.
+    let busy_h = if app.is_running() || app.pet.visible { 1 } else { 0 };
 
     let [chat_area, todo_area, busy_area, input_area, sugg_area, status_area] = Layout::vertical([
         Constraint::Min(3),
@@ -44,6 +50,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Constraint::Length(status_h),
     ])
     .areas(area);
+    let input_area = Rect { width: input_area.width - pet_w, ..input_area };
+    let busy_area = Rect { width: busy_area.width - pet_w, ..busy_area };
+    let pet_h = pet::H as u16 / 2;
+    let pet_area = Rect { x: input_area.right() + 1, y: input_area.bottom().saturating_sub(pet_h), width: pet_w.saturating_sub(1), height: pet_h };
 
     // ----- transcript -----
     let lines = transcript(app, chat_area.width as usize);
@@ -102,7 +112,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 
     // ----- busy line -----
-    if busy_h > 0 {
+    if app.is_running() {
         let secs = app.turn_started.elapsed().as_secs();
         let word = match &app.streaming_tool {
             Some(n) => format!("{} {}", t("Working"), display_name(n)),
@@ -162,6 +172,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             x: inner.x + 2 + cursor.1 as u16,
             y: inner.y + (cursor.0 - scroll_rows) as u16,
         });
+    }
+
+    if app.pet.visible {
+        f.render_widget(Paragraph::new(app.pet.frame().lines(&th)), pet_area);
     }
 
     // ----- suggestions -----
@@ -446,7 +460,9 @@ fn panel<'a>(app: &App, title: &str) -> Block<'a> {
 fn draw_permission(f: &mut Frame, app: &App, area: Rect) {
     let Overlay::Permission(p) = &app.overlay else { return };
     let th = app.theme;
-    let w = area.width.saturating_sub(4).min(100);
+    // Leaves Yux in sight where the command still has room.
+    let pet_w = if app.pet.visible && area.width >= 100 { pet::W as u16 } else { 0 };
+    let w = area.width.saturating_sub(4 + pet_w).min(100);
     let detail_lines: Vec<&str> = p.req.detail.lines().collect();
     let shown = detail_lines.len().min(12);
     let h = (shown + 10) as u16;
@@ -703,6 +719,28 @@ mod tests {
             s.push('\n');
         }
         s
+    }
+
+    #[tokio::test]
+    async fn yux_sits_next_to_the_prompt() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        app.overlay = Overlay::None;
+        app.pet.pose(pet::Mood::Idle, 0);
+        app.input.insert_str(&"long words ".repeat(30));
+        for (w, h, on, seen) in [(90, 30, true, true), (76, 14, true, true), (75, 30, true, false), (90, 13, true, false), (90, 30, false, false)] {
+            app.cfg.pet = on;
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            assert_eq!(app.pet.visible, seen, "{w}x{h}");
+            let screen = dump(&term);
+            // The bottom row of the prompt ends where the bat's place begins.
+            let prompt = screen.lines().find(|l| l.contains('╰')).unwrap();
+            assert_eq!(prompt.trim_end().chars().count() == w as usize, !seen, "{screen}");
+            assert_eq!(prompt.split('╯').nth(1).unwrap().contains('▀'), seen, "{screen}");
+        }
     }
 
     #[tokio::test]

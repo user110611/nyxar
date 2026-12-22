@@ -14,6 +14,7 @@ use ratatui::style::{Color, Modifier};
 use serde_json::json;
 
 use crate::app::{App, Entry, Overlay, PermissionPrompt, PickItem, PickKind, Picker};
+use crate::pet::{self, Mood};
 use nyxar_core::{PermissionMode, PermissionRequest};
 
 const CW: f32 = 9.0;
@@ -126,6 +127,101 @@ pub fn to_svg(buf: &Buffer) -> String {
     s
 }
 
+/// Yux in every mood, as one animated picture.
+fn yux_svg() -> String {
+    // Mood, caption, and how much of it to show, in milliseconds.
+    let moods = [
+        (Mood::Greet, "прилетает", 0, 2430),
+        (Mood::Idle, "ждет", 5000, 7000),
+        (Mood::Watch, "читает с вами", 0, 2610),
+        (Mood::Think, "думает", 0, 3600),
+        (Mood::Work, "работает", 0, 2880),
+        (Mood::Talk, "отвечает", 0, 1440),
+        (Mood::Ask, "просит разрешения", 0, 1620),
+        (Mood::Done, "готово", 0, 2790),
+        (Mood::Limit, "лимит", 0, 3600),
+        (Mood::Fail, "ошибка", 0, 3060),
+        (Mood::Love, "/yux", 0, 2160),
+        (Mood::Sleep, "спит", 0, 3600),
+    ];
+    const PX: usize = 7;
+    let (tw, th) = (pet::W * PX + 42, pet::H * PX + 62);
+    let (w, h) = (tw * 4 + 24, th * 3 + 16);
+    let mut s = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="'JetBrains Mono','Cascadia Mono','SF Mono',Menlo,Consolas,monospace" font-size="13" shape-rendering="crispEdges"><rect width="{w}" height="{h}" rx="12" fill="{BG}"/>"#
+    );
+    let theme = crate::theme::Theme::dark();
+    for (i, (mood, caption, from, len)) in moods.into_iter().enumerate() {
+        let (x0, y0) = (12 + (i % 4) * tw + 21, 8 + (i / 4) * th + 22);
+        let _ = write!(
+            s,
+            r##"<text x="{}" y="{}" text-anchor="middle" fill="#8a8a8a">{caption}</text>"##,
+            x0 + pet::W * PX / 2,
+            y0 + pet::H * PX + 24
+        );
+        // The same picture may come back; it is drawn once and shown again.
+        let steps = len / 90;
+        let mut frames: Vec<(pet::Frame, Vec<bool>)> = Vec::new();
+        for n in 0..steps {
+            let f = pet::frame(mood, from + n * 90);
+            let at = frames.iter().position(|(g, _)| *g == f).unwrap_or_else(|| {
+                frames.push((f, vec![false; steps as usize]));
+                frames.len() - 1
+            });
+            frames[at].1[n as usize] = true;
+        }
+        for (f, shown) in &frames {
+            let _ = write!(s, r#"<g transform="translate({x0} {y0})" visibility="{}">"#, if shown[0] { "visible" } else { "hidden" });
+            let (mut values, mut times) = (String::new(), String::new());
+            for (n, on) in shown.iter().enumerate().filter(|(n, on)| *n == 0 || shown[n - 1] != **on) {
+                let sep = if n == 0 { "" } else { ";" };
+                let _ = write!(values, "{sep}{}", if *on { "visible" } else { "hidden" });
+                let _ = write!(times, "{sep}{:.4}", n as f32 / steps as f32);
+            }
+            let _ = write!(
+                s,
+                r#"<animate attributeName="visibility" calcMode="discrete" dur="{}ms" repeatCount="indefinite" values="{values}" keyTimes="{times}"/>"#,
+                steps * 90
+            );
+            for (row, line) in f.lines(&theme).iter().enumerate() {
+                let mut pixels = [[None; pet::W]; 2];
+                for (x, cell) in line.spans.iter().enumerate() {
+                    let st = cell.style;
+                    [pixels[0][x], pixels[1][x]] = match cell.content.as_ref() {
+                        " " => [None, None],
+                        "▀" => [st.fg, st.bg],
+                        "▄" => [None, st.fg],
+                        "█" => [st.fg, st.fg],
+                        z => {
+                            let _ = write!(s, r##"<text x="{}" y="{}" fill="#8a8a8a">{z}</text>"##, x * PX, (row * 2 + 1) * PX + PX / 2);
+                            [None, None]
+                        }
+                    };
+                }
+                for (half, line) in pixels.iter().enumerate() {
+                    let mut x = 0;
+                    for run in line.chunk_by(|a, b| a == b) {
+                        if let Some(c) = run[0] {
+                            let _ = write!(
+                                s,
+                                r#"<rect x="{}" y="{}" width="{}" height="{PX}" fill="{}"/>"#,
+                                x * PX,
+                                (row * 2 + half) * PX,
+                                run.len() * PX,
+                                hex(c, FG)
+                            );
+                        }
+                        x += run.len();
+                    }
+                }
+            }
+            s.push_str("</g>");
+        }
+    }
+    s.push_str("</svg>\n");
+    s
+}
+
 fn demo_app() -> App {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let store = nyxar_store::Store::open_in_memory().unwrap();
@@ -133,6 +229,7 @@ fn demo_app() -> App {
     let mut app = App::new(cfg, store, PathBuf::from("~/code/tokenizer"), tx);
     app.overlay = Overlay::None;
     app.theme = crate::theme::Theme::dark();
+    app.pet.pose(Mood::Idle, 0);
     app.entries.retain(|e| matches!(e, Entry::Banner));
     app.branch = Some("main".into());
     app.title = "Fix off-by-one in lexer".into();
@@ -233,6 +330,8 @@ async fn screenshots() {
     }
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
 
+    std::fs::write(out.join("yux.svg"), yux_svg()).unwrap();
+
     // 1. A finished turn.
     let mut app = demo_app();
     chat(&mut app);
@@ -295,6 +394,7 @@ async fn screenshots() {
     ]))
     .unwrap();
     app.running = Some(tokio::spawn(std::future::pending::<()>()));
+    app.pet.pose(Mood::Ask, 0);
     let (reply, _r) = tokio::sync::oneshot::channel();
     app.overlay = Overlay::Permission(PermissionPrompt {
         req: PermissionRequest {

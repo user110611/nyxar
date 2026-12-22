@@ -16,6 +16,7 @@ pub enum Id {
     Bell,
     PasteLines,
     Updates,
+    Pet,
     Model,
     Effort,
     SmallModel,
@@ -37,7 +38,7 @@ pub enum Kind {
 
 /// The menu: sections in order, with their settings.
 pub const SECTIONS: [&[Id]; 3] = [
-    &[Id::Language, Id::Theme, Id::Mouse, Id::PasteLines, Id::Bell, Id::Updates],
+    &[Id::Language, Id::Theme, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates],
     &[Id::Model, Id::Effort, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
 ];
@@ -61,7 +62,7 @@ impl Id {
         match self {
             Self::Language => Kind::Choice(&["en", "ru"]),
             Self::Theme => Kind::Choice(&["mono_dark", "mono_light"]),
-            Self::Mouse | Self::Bell | Self::Updates => Kind::Choice(ON_OFF),
+            Self::Mouse | Self::Bell | Self::Updates | Self::Pet => Kind::Choice(ON_OFF),
             Self::PasteLines => Kind::Choice(&["1", "3", "5", "10", "20", "0"]),
             Self::Effort => Kind::Choice(&EFFORTS),
             Self::Mode => Kind::Choice(&["ask", "accept_edits", "bypass", "plan"]),
@@ -77,6 +78,7 @@ impl Id {
             Self::Mouse => tr("Mouse wheel", "Колесо мыши"),
             Self::Bell => tr("Sound", "Звук"),
             Self::PasteLines => tr("Fold pastes", "Сворачивать вставки"),
+            Self::Pet => tr("Yux the bat", "Летучая мышь Юкс"),
             Self::Updates => tr("Look for updates", "Искать обновления"),
             Self::Model => tr("Model", "Модель"),
             Self::Effort => tr("Effort", "Размышление"),
@@ -103,6 +105,10 @@ impl Id {
             Self::PasteLines => tr(
                 "Longer pastes show as one short label. The model still gets the full text.",
                 "Более длинные вставки видны как короткая метка. Модель получает текст целиком.",
+            ),
+            Self::Pet => tr(
+                "Yux sits next to the prompt and shows what nyxar is doing. Needs a window 76 columns wide.",
+                "Юкс сидит рядом с полем ввода и показывает, чем занят nyxar. Нужно окно шириной от 76 символов.",
             ),
             Self::Updates => tr(
                 "Asks GitHub about a new version now and then. Nothing is installed until you enter /update.",
@@ -136,6 +142,7 @@ impl Id {
             Self::Bell => on_off(c.notify),
             Self::PasteLines => c.paste_lines.to_string(),
             Self::Updates => on_off(c.check_updates),
+            Self::Pet => on_off(c.pet),
             Self::Model => c.model.clone(),
             Self::Effort => c.effort.clone(),
             Self::SmallModel => c.small_model.clone().unwrap_or_default(),
@@ -155,6 +162,7 @@ impl Id {
             Self::Bell => c.notify = value == "on",
             Self::PasteLines => c.paste_lines = value.parse()?,
             Self::Updates => c.check_updates = value == "on",
+            Self::Pet => c.pet = value == "on",
             Self::Effort => c.effort = value.into(),
             Self::SmallModel => c.small_model = (!value.is_empty()).then(|| value.into()),
             Self::Mode => c.permission_mode = value.into(),
@@ -183,8 +191,8 @@ impl Id {
             (Self::Language, _) => "English".into(),
             (Self::Theme, "mono_light") => tr("light", "светлая").into(),
             (Self::Theme, _) => tr("dark", "тёмная").into(),
-            (Self::Mouse | Self::Bell | Self::Updates, "on") => tr("on", "вкл").into(),
-            (Self::Mouse | Self::Bell | Self::Updates, _) => tr("off", "выкл").into(),
+            (Self::Mouse | Self::Bell | Self::Updates | Self::Pet, "on") => tr("on", "вкл").into(),
+            (Self::Mouse | Self::Bell | Self::Updates | Self::Pet, _) => tr("off", "выкл").into(),
             (Self::PasteLines, "0") => tr("never", "никогда").into(),
             (Self::PasteLines, "1") => tr("over 1 line", "длиннее 1 строки").into(),
             (Self::PasteLines, n) => format!("{} {n} {}", tr("over", "длиннее"), tr("lines", "строк")),
