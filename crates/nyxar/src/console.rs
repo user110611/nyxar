@@ -10,15 +10,18 @@
 //! a burst becomes one paste event.
 
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{
-    GetStdHandle, INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, MOUSE_EVENT, MOUSE_WHEELED,
+    GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, MOUSE_EVENT, MOUSE_WHEELED,
     RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, SHIFT_PRESSED, STD_INPUT_HANDLE, WINDOW_BUFFER_SIZE_EVENT,
 };
-use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
 
 use crate::keys::is_altgr;
@@ -32,18 +35,42 @@ const IN_BURST: u32 = 50;
 /// The shortest burst taken for a paste.
 const BURST: usize = 3;
 
-/// Starts reading the console, on a thread that lives as long as the process.
-pub fn events() -> UnboundedReceiver<io::Result<Event>> {
-    let (tx, rx) = unbounded();
-    std::thread::spawn(move || {
-        if let Err(e) = read(&tx) {
-            let _ = tx.unbounded_send(Err(e));
-        }
-    });
-    rx
+/// The console being read, on a thread of its own.
+pub struct Console {
+    pub events: UnboundedReceiver<io::Result<Event>>,
+    stop: Arc<OwnedHandle>,
+    thread: JoinHandle<()>,
 }
 
-fn read(tx: &UnboundedSender<io::Result<Event>>) -> io::Result<()> {
+impl Console {
+    pub fn start() -> io::Result<Self> {
+        // SAFETY: a new event that nothing else owns.
+        let stop = unsafe {
+            let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Arc::new(OwnedHandle::from_raw_handle(event))
+        };
+        let (tx, events) = unbounded();
+        let signal = stop.clone();
+        let thread = std::thread::spawn(move || {
+            if let Err(e) = read(&tx, &signal) {
+                let _ = tx.unbounded_send(Err(e));
+            }
+        });
+        Ok(Self { events, stop, thread })
+    }
+
+    /// Leaves the keyboard to another program.
+    pub fn stop(self) {
+        // SAFETY: the handle is open for as long as `self` is.
+        unsafe { SetEvent(self.stop.as_raw_handle()) };
+        let _ = self.thread.join();
+    }
+}
+
+fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Result<()> {
     const CHUNK: usize = 4096;
     let mut burst = Burst::default();
     let mut high = None;
@@ -54,10 +81,18 @@ fn read(tx: &UnboundedSender<io::Result<Event>>) -> io::Result<()> {
         let input = GetStdHandle(STD_INPUT_HANDLE);
         let mut records: Vec<INPUT_RECORD> = vec![std::mem::zeroed(); CHUNK];
         loop {
-            if WaitForSingleObject(input, burst.wait()) == WAIT_TIMEOUT {
+            let handles = [stop.as_raw_handle(), input];
+            let woken = WaitForMultipleObjects(2, handles.as_ptr(), 0, burst.wait());
+            if woken == WAIT_OBJECT_0 {
+                return Ok(());
+            }
+            let mut n = 0;
+            if woken == WAIT_TIMEOUT {
                 burst.end(&mut out);
+            } else if GetNumberOfConsoleInputEvents(input, &mut n) != 0 && n == 0 {
+                // Another program was faster; reading now would block.
+                continue;
             } else {
-                let mut n = 0;
                 if ReadConsoleInputW(input, records.as_mut_ptr(), CHUNK as u32, &mut n) == 0 {
                     return Err(io::Error::last_os_error());
                 }

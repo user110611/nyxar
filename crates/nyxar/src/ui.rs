@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use nyxar_core::context_window;
 use nyxar_core::diff::DiffKind;
 
-use crate::app::{App, Entry, Overlay, PickKind, display_name};
+use crate::app::{App, Entry, Overlay, PickKind, Update, display_name};
 use crate::i18n::{plural, t, tr};
 use crate::settings::{self, Kind};
 use crate::text::{ellipsize, markdown, tokens, wrap_plain};
@@ -126,6 +126,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         block = block.title_bottom(Line::from(Span::styled(hint, th.text())).right_aligned());
     } else if in_lines.len() > 10 {
         block = block.title_bottom(Line::from(Span::styled(format!(" {}/{} ", cursor.0 + 1, in_lines.len()), th.dim())).right_aligned());
+    }
+    let update = match &app.update {
+        Update::None => String::new(),
+        Update::Available(v) => format!(" ↑ nyxar {v} · /update "),
+        Update::Loading(v, _) if v.is_empty() => tr(" ↑ looking for a new version ", " ↑ ищу новую версию ").into(),
+        Update::Loading(v, percent) => format!(" ↑ nyxar {v} · {percent}% "),
+        Update::Installed(v) => format!(" ↑ nyxar {v} · /update {} ", tr("restarts", "перезапустит")),
+    };
+    if !update.is_empty() {
+        block = block.title_top(Line::from(Span::styled(update, th.text())).right_aligned());
     }
     let inner = block.inner(input_area);
     f.render_widget(block, input_area);

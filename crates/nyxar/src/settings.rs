@@ -15,6 +15,7 @@ pub enum Id {
     Mouse,
     Bell,
     PasteLines,
+    Updates,
     Model,
     Effort,
     SmallModel,
@@ -36,7 +37,7 @@ pub enum Kind {
 
 /// The menu: sections in order, with their settings.
 pub const SECTIONS: [&[Id]; 3] = [
-    &[Id::Language, Id::Theme, Id::Mouse, Id::PasteLines, Id::Bell],
+    &[Id::Language, Id::Theme, Id::Mouse, Id::PasteLines, Id::Bell, Id::Updates],
     &[Id::Model, Id::Effort, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
 ];
@@ -60,7 +61,7 @@ impl Id {
         match self {
             Self::Language => Kind::Choice(&["en", "ru"]),
             Self::Theme => Kind::Choice(&["mono_dark", "mono_light"]),
-            Self::Mouse | Self::Bell => Kind::Choice(ON_OFF),
+            Self::Mouse | Self::Bell | Self::Updates => Kind::Choice(ON_OFF),
             Self::PasteLines => Kind::Choice(&["1", "3", "5", "10", "20", "0"]),
             Self::Effort => Kind::Choice(&EFFORTS),
             Self::Mode => Kind::Choice(&["ask", "accept_edits", "bypass", "plan"]),
@@ -76,6 +77,7 @@ impl Id {
             Self::Mouse => tr("Mouse wheel", "Колесо мыши"),
             Self::Bell => tr("Sound", "Звук"),
             Self::PasteLines => tr("Fold pastes", "Сворачивать вставки"),
+            Self::Updates => tr("Look for updates", "Искать обновления"),
             Self::Model => tr("Model", "Модель"),
             Self::Effort => tr("Effort", "Размышление"),
             Self::SmallModel => tr("Model for titles", "Модель для названий"),
@@ -101,6 +103,10 @@ impl Id {
             Self::PasteLines => tr(
                 "Longer pastes show as one short label. The model still gets the full text.",
                 "Более длинные вставки видны как короткая метка. Модель получает текст целиком.",
+            ),
+            Self::Updates => tr(
+                "Asks GitHub about a new version now and then. Nothing is installed until you enter /update.",
+                "Иногда спрашивает GitHub о новой версии. Ничего не ставится, пока вы не введёте /update.",
             ),
             Self::Model => tr("Pick a model. ctrl+d in the list makes it the default.", "Выбор модели. ctrl+d в списке делает её моделью по умолчанию."),
             Self::Effort => tr("How long the model thinks before it answers.", "Сколько модель думает перед ответом."),
@@ -129,6 +135,7 @@ impl Id {
             Self::Mouse => on_off(c.mouse),
             Self::Bell => on_off(c.notify),
             Self::PasteLines => c.paste_lines.to_string(),
+            Self::Updates => on_off(c.check_updates),
             Self::Model => c.model.clone(),
             Self::Effort => c.effort.clone(),
             Self::SmallModel => c.small_model.clone().unwrap_or_default(),
@@ -147,6 +154,7 @@ impl Id {
             Self::Mouse => c.mouse = value == "on",
             Self::Bell => c.notify = value == "on",
             Self::PasteLines => c.paste_lines = value.parse()?,
+            Self::Updates => c.check_updates = value == "on",
             Self::Effort => c.effort = value.into(),
             Self::SmallModel => c.small_model = (!value.is_empty()).then(|| value.into()),
             Self::Mode => c.permission_mode = value.into(),
@@ -175,8 +183,8 @@ impl Id {
             (Self::Language, _) => "English".into(),
             (Self::Theme, "mono_light") => tr("light", "светлая").into(),
             (Self::Theme, _) => tr("dark", "тёмная").into(),
-            (Self::Mouse | Self::Bell, "on") => tr("on", "вкл").into(),
-            (Self::Mouse | Self::Bell, _) => tr("off", "выкл").into(),
+            (Self::Mouse | Self::Bell | Self::Updates, "on") => tr("on", "вкл").into(),
+            (Self::Mouse | Self::Bell | Self::Updates, _) => tr("off", "выкл").into(),
             (Self::PasteLines, "0") => tr("never", "никогда").into(),
             (Self::PasteLines, "1") => tr("over 1 line", "длиннее 1 строки").into(),
             (Self::PasteLines, n) => format!("{} {n} {}", tr("over", "длиннее"), tr("lines", "строк")),

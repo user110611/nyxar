@@ -14,11 +14,12 @@ mod settings;
 mod text;
 mod theme;
 mod ui;
+mod update;
 
 use std::io::Write;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, MouseEventKind,
@@ -73,7 +74,7 @@ struct Cli {
 enum Cmd {
     /// Check keys, network and MCP servers.
     Doctor,
-    /// Install the latest version from GitHub with cargo.
+    /// Install the latest version from GitHub.
     Update,
     /// List recent sessions.
     Sessions,
@@ -81,11 +82,17 @@ enum Cmd {
     Config,
 }
 
-const REPO: &str = "https://github.com/user110611/nyxar";
+fn main() -> Result<()> {
+    update::init();
+    let runtime = tokio::runtime::Runtime::new()?;
+    let restart = runtime.block_on(run(Cli::parse()))?;
+    // Nothing of this version may go on next to the new one.
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    restart.map_or(Ok(()), |args| update::restart(&args))
+}
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
+/// Returns the arguments to start the updated nyxar with, after an update.
+async fn run(cli: Cli) -> Result<Option<Vec<String>>> {
     let first_run = !Config::exists();
     let mut cfg = Config::load()?;
     if let Some(p) = &cli.profile {
@@ -113,26 +120,32 @@ async fn main() -> Result<()> {
     match cli.command {
         Some(Cmd::Doctor) => {
             print!("{}", doctor::run(&cfg).await);
-            return Ok(());
+            return Ok(None);
         }
         Some(Cmd::Update) => {
-            println!("cargo install --git {REPO} nyxar --locked --force");
-            let status = std::process::Command::new("cargo")
-                .args(["install", "--git", REPO, "nyxar", "--locked", "--force"])
-                .status()
-                .context("cargo not found; install Rust from https://rustup.rs")?;
-            std::process::exit(status.code().unwrap_or(1));
+            i18n::set_language(&cfg.language);
+            let Some(version) = update::check().await? else {
+                println!("nyxar {} · {}", update::CURRENT, i18n::tr("this is the latest version", "это последняя версия"));
+                return Ok(None);
+            };
+            update::install(&version, |percent| {
+                print!("\rnyxar {version} · {percent}% ");
+                let _ = std::io::stdout().flush();
+            })
+            .await?;
+            println!("\rnyxar {} → {version} · {}", update::CURRENT, update::notes_url(&version));
+            return Ok(None);
         }
         Some(Cmd::Config) => {
             println!("{}", Config::path()?.display());
-            return Ok(());
+            return Ok(None);
         }
         Some(Cmd::Sessions) => {
             let store = open_store()?;
             for s in store.list("", None, 30)? {
                 println!("{}  {:<40}  {}  {}", &s.id[..8], text::ellipsize(&s.title, 40), s.updated_at.format("%Y-%m-%d %H:%M"), s.cwd);
             }
-            return Ok(());
+            return Ok(None);
         }
         None => {}
     }
@@ -141,7 +154,7 @@ async fn main() -> Result<()> {
     let store = open_store()?;
 
     if let Some(prompt) = cli.print {
-        return headless(cfg, store, cwd, prompt, cli.json, cli.cont).await;
+        return headless(cfg, store, cwd, prompt, cli.json, cli.cont).await.map(|()| None);
     }
 
     if first_run {
@@ -155,10 +168,11 @@ fn open_store() -> Result<Store> {
     Store::open(&Config::data_dir()?.join("sessions.db"))
 }
 
-async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool, resume: Option<String>, first_run: bool) -> Result<()> {
+async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool, resume: Option<String>, first_run: bool) -> Result<Option<Vec<String>>> {
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiMsg>();
     let mut app = App::new(cfg, store, cwd.clone(), ui_tx);
     app.config_path = Some(Config::path()?);
+    app.next_check = Some(std::time::Instant::now());
     if first_run && matches!(app.overlay, app::Overlay::None) {
         app.open_login();
     }
@@ -172,6 +186,8 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
         app.resume(&s.id).await;
     }
 
+    app.greet_after_update();
+
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
@@ -183,9 +199,11 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
     }
 
     #[cfg(windows)]
-    let mut events = console::events();
+    let mut console = console::Console::start()?;
+    #[cfg(windows)]
+    let events = &mut console.events;
     #[cfg(not(windows))]
-    let mut events = crossterm::event::EventStream::new();
+    let events = &mut crossterm::event::EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(90));
     let mut mouse = false;
     let mut dirty = true;
@@ -229,7 +247,7 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
                     }
                 }
             }
-            if app.quit {
+            if app.quit || app.restart {
                 break;
             }
         }
@@ -245,10 +263,15 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
     }
     let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
+    #[cfg(windows)]
+    console.stop();
+    if app.restart {
+        return result.map(|()| Some(app.restart_args()));
+    }
     if let Some(id) = &app.session_id {
         println!("nyxar · session {} · resume with: nyxar -r {}", if app.title.is_empty() { "saved" } else { &app.title }, &id[..8]);
     }
-    result
+    result.map(|()| None)
 }
 
 /// `nyxar -p`: one prompt, no interface. Tools that need permission are

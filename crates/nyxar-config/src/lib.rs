@@ -98,6 +98,8 @@ pub struct Config {
     pub mouse: bool,
     /// Pastes with more lines than this show as a short label; 0 never folds.
     pub paste_lines: usize,
+    /// Ask GitHub from time to time whether there is a newer version.
+    pub check_updates: bool,
     pub providers: BTreeMap<String, ProviderEntry>,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub profiles: BTreeMap<String, Profile>,
@@ -122,6 +124,7 @@ impl Default for Config {
             notify: true,
             mouse: true,
             paste_lines: 5,
+            check_updates: true,
             providers: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             profiles: BTreeMap::new(),

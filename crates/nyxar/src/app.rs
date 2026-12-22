@@ -3,7 +3,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
@@ -30,6 +31,7 @@ use crate::input::Input;
 use crate::keys::{is_altgr, latin};
 use crate::settings::{self, EFFORTS, Kind};
 use crate::theme::Theme;
+use crate::update;
 
 pub enum Entry {
     Banner,
@@ -144,9 +146,24 @@ pub enum UiMsg {
     Mcp(Arc<McpHub>),
     Doctor(String),
     Screenshot(Result<Option<Image>, String>),
+    Update(Result<Update, String>),
     /// Files and git branch, read again after a turn.
     Workspace { files: Vec<String>, branch: Option<String> },
 }
+
+/// How far an update has got. The version is empty while it is looked up.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Update {
+    /// Nothing newer is known.
+    None,
+    Available(String),
+    Loading(String, u8),
+    /// On disk; a restart brings it up.
+    Installed(String),
+}
+
+/// How often an open nyxar looks for a new version.
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 /// A provider that only tells the user to connect one.
 struct NoProvider(String);
@@ -234,6 +251,11 @@ pub struct App {
     clip_seen: Option<u32>,
     /// The turn in progress carries images.
     sent_images: bool,
+    pub update: Update,
+    /// When to look for a new version; never, unless set.
+    pub next_check: Option<Instant>,
+    /// Set to leave and start the installed version.
+    pub restart: bool,
 }
 
 /// Makes shortcuts work on any layout, and AltGr type its characters.
@@ -390,6 +412,9 @@ impl App {
             clip_image: false,
             clip_seen: clip::change_count(),
             sent_images: false,
+            update: Update::None,
+            next_check: None,
+            restart: false,
             config_path: None,
             cfg,
             cwd,
@@ -456,6 +481,16 @@ impl App {
 
     /// Called several times a second. Returns true when the screen changed.
     pub fn on_tick(&mut self) -> bool {
+        if self.cfg.check_updates && self.next_check.is_some_and(|at| at <= Instant::now()) {
+            self.next_check = Some(Instant::now() + CHECK_EVERY);
+            let tx = self.ui_tx.clone();
+            tokio::spawn(async move {
+                // Without a network there is nothing to tell.
+                if let Ok(Some(version)) = update::check().await {
+                    let _ = tx.send(UiMsg::Update(Ok(Update::Available(version))));
+                }
+            });
+        }
         let now = clip::change_count();
         if now != self.clip_seen {
             self.clip_seen = now;
@@ -1540,6 +1575,95 @@ impl App {
         });
     }
 
+    /// Installs the latest version, or restarts into one already installed.
+    fn start_update(&mut self) {
+        match &self.update {
+            Update::Loading(..) => return self.notice(tr("Already downloading.", "Уже скачивается.")),
+            Update::Installed(_) if self.is_busy() => {
+                return self.notice(tr("Wait until the work ends, then enter /update again.", "Дождитесь конца работы и введите /update ещё раз."));
+            }
+            Update::Installed(_) => {
+                self.restart = true;
+                return;
+            }
+            _ => self.update = Update::Loading(String::new(), 0),
+        }
+        let tx = self.ui_tx.clone();
+        tokio::spawn(async move {
+            let send = |state| {
+                let _ = tx.send(UiMsg::Update(state));
+            };
+            let version = match update::check().await {
+                Ok(Some(v)) => v,
+                Ok(None) => return send(Ok(Update::None)),
+                Err(e) => return send(Err(format!("{e:#}"))),
+            };
+            send(Ok(Update::Loading(version.clone(), 0)));
+            let shown = AtomicU8::new(0);
+            let progress = |percent| {
+                if shown.swap(percent, Ordering::Relaxed) != percent {
+                    send(Ok(Update::Loading(version.clone(), percent)));
+                }
+            };
+            let done = update::install(&version, progress).await;
+            send(done.map(|()| Update::Installed(version.clone())).map_err(|e| format!("{e:#}")));
+        });
+    }
+
+    fn on_update(&mut self, state: Result<Update, String>) {
+        match state {
+            Err(e) => {
+                self.update = match std::mem::replace(&mut self.update, Update::None) {
+                    Update::Loading(v, _) if !v.is_empty() => Update::Available(v),
+                    _ => Update::None,
+                };
+                self.error(format!("{}: {e}", tr("Update failed", "Не удалось обновить")));
+            }
+            Ok(Update::None) => {
+                self.update = Update::None;
+                self.notice(format!("{} ({}).", tr("This is the latest version", "Это последняя версия"), update::CURRENT));
+            }
+            // Found in the background, while the user may have been faster.
+            Ok(Update::Available(_)) if !matches!(self.update, Update::None | Update::Available(_)) => {}
+            Ok(Update::Installed(v)) => {
+                // Nothing the user is in the middle of may get lost.
+                if !self.is_busy() && self.input.is_empty() && matches!(self.overlay, Overlay::None) {
+                    self.restart = true;
+                } else {
+                    self.notice(format!("nyxar {v}: {}", tr("installed. Enter /update again to restart into it.", "установлено. Введите /update ещё раз, чтобы перезапуститься.")));
+                }
+                self.update = Update::Installed(v);
+            }
+            Ok(state) => self.update = state,
+        }
+    }
+
+    /// Whether a turn, a prompt in the queue or a shell command is under way.
+    fn is_busy(&self) -> bool {
+        self.is_running() || !self.queue.is_empty() || self.entries.iter().any(|e| matches!(e, Entry::Shell { output: None, .. }))
+    }
+
+    /// The arguments that bring up this session as it is.
+    pub fn restart_args(&self) -> Vec<String> {
+        let s = &self.status;
+        let mut args = vec![format!("--permission-mode={}", s.mode.as_str())];
+        for (name, value) in [("provider", &s.provider), ("model", &s.model), ("effort", &s.effort)] {
+            if !value.is_empty() {
+                args.push(format!("--{name}={value}"));
+            }
+        }
+        args.extend(self.cfg.budget_usd.map(|b| format!("--budget={b}")));
+        args.extend(self.session_id.iter().map(|id| format!("--resume={id}")));
+        args
+    }
+
+    /// Says what happened, on the first start after an update.
+    pub fn greet_after_update(&mut self) {
+        if let Some(from) = update::updated_from() {
+            self.notice(format!("nyxar {from} → {} · {}", update::CURRENT, update::notes_url(update::CURRENT)));
+        }
+    }
+
     /// Copies the last answer, or the last code block of it.
     fn copy_answer(&mut self, what: &str) {
         let answer = self.entries.iter().rev().find_map(|e| match e {
@@ -1732,6 +1856,7 @@ impl App {
             UiMsg::Screenshot(Ok(Some(image))) => self.attach_image(image),
             UiMsg::Screenshot(Ok(None)) => self.notice(tr("No screenshot taken.", "Скриншот не сделан.")),
             UiMsg::Screenshot(Err(e)) => self.error(e),
+            UiMsg::Update(state) => self.on_update(state),
             UiMsg::Workspace { files, branch } => {
                 self.files = files;
                 self.branch = branch;
@@ -1882,6 +2007,7 @@ impl App {
             "paste" => self.paste_clipboard(true).await,
             "screenshot" => self.take_screenshot(),
             "copy" => self.copy_answer(args),
+            "update" => self.start_update(),
             "help" | "?" => self.overlay = Overlay::Text { title: tr("Help", "Справка").into(), body: self.help_text(), scroll: 0 },
             "login" => self.open_login(),
             "logout" => {
@@ -2394,6 +2520,48 @@ mod tests {
         let text = app.input.text();
         assert!(text.contains(attach::is_chip));
         assert_eq!(app.input.chips.expand(&text), "what is on [Image #2] ");
+    }
+
+    #[tokio::test]
+    async fn an_update_restarts_only_when_nothing_gets_lost() {
+        let installed = || UiMsg::Update(Ok(Update::Installed("9.9.9".into())));
+        let mut app = test_app();
+        app.on_msg(installed());
+        assert!(app.restart);
+
+        let mut app = test_app();
+        app.input.insert_str("half a thought");
+        app.on_msg(installed());
+        assert!(!app.restart);
+        // A later look for updates in the background does not undo it.
+        app.on_msg(UiMsg::Update(Ok(Update::Available("9.9.9".into()))));
+        assert_eq!(app.update, Update::Installed("9.9.9".into()));
+        app.input.set("/update");
+        app.submit().await;
+        assert!(app.restart);
+
+        // After a failure the new version is still on offer.
+        let mut app = test_app();
+        app.on_msg(UiMsg::Update(Ok(Update::Loading("9.9.9".into(), 40))));
+        app.on_msg(UiMsg::Update(Err("no network".into())));
+        assert_eq!(app.update, Update::Available("9.9.9".into()));
+
+        let mut app = test_app();
+        app.entries.push(Entry::Shell { command: "make".into(), output: None });
+        app.on_msg(installed());
+        app.input.set("/update");
+        app.submit().await;
+        assert!(!app.restart);
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_the_session() {
+        let mut app = test_app();
+        app.session_id = Some("abc".into());
+        app.status.model = "some model".into();
+        app.set_mode(PermissionMode::Plan);
+        let args = app.restart_args();
+        assert_eq!(args, ["--permission-mode=plan", "--provider=ollama", "--model=some model", "--effort=high", "--resume=abc"]);
     }
 
     #[test]
