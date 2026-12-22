@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Result;
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
-    ChatRequest, ChatResponse, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, asked_wait, context_window,
+    ChatRequest, ChatResponse, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, answer_tokens, asked_wait, context_window,
     is_temporary, price_per_mtok,
     tool_calls_in, tool_result_block, user_text,
 };
@@ -70,6 +70,8 @@ pub struct Checkpoint {
 const RETRY_WAITS: [u64; 6] = [5, 10, 20, 40, 60, 60];
 /// A longer wait is up to the user.
 const LONGEST_WAIT: u64 = 300;
+/// Tokens to ask for when nothing is known about the model.
+pub const MAX_ANSWER: u32 = 64_000;
 
 pub struct Agent {
     pub provider: SharedProvider,
@@ -89,7 +91,9 @@ pub struct Agent {
     pub hooks: BTreeMap<String, Vec<String>>,
     pub todos: Vec<Todo>,
     pub budget_usd: Option<f64>,
+    /// How long an answer may be, unless the config or the provider says otherwise.
     pub max_tokens: u32,
+    pub temperature: Option<f64>,
     /// Provider and model to try when the active one fails.
     pub fallback: Option<(SharedProvider, String)>,
 }
@@ -134,7 +138,8 @@ impl Agent {
             hooks: BTreeMap::new(),
             todos: Vec::new(),
             budget_usd: None,
-            max_tokens: 64_000,
+            max_tokens: MAX_ANSWER,
+            temperature: None,
             fallback: None,
         }
     }
@@ -179,8 +184,9 @@ impl Agent {
             system,
             messages: self.messages.clone(),
             tools,
-            max_tokens: self.max_tokens,
+            max_tokens: answer_tokens(&self.model, self.max_tokens),
             effort: self.effort.clone(),
+            temperature: self.temperature,
         }
     }
 
@@ -196,6 +202,7 @@ impl Agent {
             if let Some((fp, fm)) = self.fallback.clone() {
                 let _ = tx.send(AgentEvent::Warning(format!("{error}. Retrying on {fm}.")));
                 let mut req = req.clone();
+                req.max_tokens = answer_tokens(&fm, self.max_tokens);
                 req.model = fm;
                 error = match stream_once(&fp, &req, tx, &began).await {
                     Ok(r) => return Ok(r),
@@ -442,6 +449,7 @@ impl Agent {
                 tools: read_only.clone(),
                 max_tokens: 32_000,
                 effort: "medium".into(),
+                temperature: self.temperature,
             };
             let reply = stream_once(&self.provider, &req, &quiet, &Arc::default()).await?;
             self.record_usage(&reply, tx);
@@ -584,7 +592,7 @@ async fn stream_once(
             let _ = out.send(ev);
         }
     });
-    let res = provider.chat(req, &stx).await;
+    let res = provider.send(req, &stx).await;
     drop(stx);
     let _ = fwd.await;
     res
@@ -599,9 +607,10 @@ pub async fn generate_title(provider: &SharedProvider, model: &str, first_prompt
         tools: Vec::new(),
         max_tokens: 2048,
         effort: "low".into(),
+        temperature: None,
     };
     let quiet = mpsc::unbounded_channel::<StreamEvent>().0;
-    let r = provider.chat(&req, &quiet).await.ok()?;
+    let r = provider.send(&req, &quiet).await.ok()?;
     let t = r.text().trim().trim_matches('"').lines().next()?.trim().to_string();
     (!t.is_empty()).then(|| t.chars().take(60).collect())
 }

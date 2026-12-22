@@ -288,6 +288,8 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     agent.allow_commands = cfg.allow_commands.clone();
     agent.hooks = cfg.hooks.clone();
     agent.budget_usd = cfg.budget_usd;
+    agent.temperature = cfg.temperature;
+    nyxar_core::set_limits(&cfg.context_windows, &cfg.max_tokens);
 
     let mut session = None;
     if cont && let Some(s) = store.latest_in(&cwd.display().to_string())? {

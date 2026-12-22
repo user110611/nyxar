@@ -198,6 +198,11 @@ pub fn make_provider(cfg: &Config, id: &str) -> Result<SharedProvider> {
     build_provider(id, entry, key)
 }
 
+fn make_fallback(cfg: &Config) -> Option<(SharedProvider, String)> {
+    let provider = make_provider(cfg, cfg.fallback_provider.as_ref()?).ok()?;
+    Some((provider, cfg.fallback_model.clone()?))
+}
+
 pub fn key_status(id: &str, entry: &ProviderEntry) -> String {
     match Secrets::get(id, Some(entry)) {
         Some((k, nyxar_config::KeySource::Keychain)) => format!("{}  {}", t("connected"), mask_key(&k)),
@@ -243,6 +248,10 @@ pub struct App {
     /// Lines of the transcript that need not be laid out again.
     pub cache: crate::ui::Cache,
     pub sel: Selection,
+    /// Provider and model to try when the active one fails.
+    fallback: Option<(SharedProvider, String)>,
+    /// The config file as it was when it was opened in an editor.
+    opened: Option<(std::time::SystemTime, Config)>,
     /// When the request goes out again after a limit.
     pub waiting: Option<Instant>,
     pub scroll: usize,
@@ -368,7 +377,7 @@ impl App {
     pub fn new(cfg: Config, store: Store, cwd: PathBuf, ui_tx: UnboundedSender<UiMsg>) -> Self {
         i18n::set_language(&cfg.language);
         let theme = Theme::of(&cfg);
-        nyxar_core::set_context_windows(&cfg.context_windows);
+        nyxar_core::set_limits(&cfg.context_windows, &cfg.max_tokens);
         let mut notice = None;
         let provider = match make_provider(&cfg, &cfg.provider) {
             Ok(p) => p,
@@ -384,11 +393,8 @@ impl App {
         agent.allow_commands = cfg.allow_commands.clone();
         agent.hooks = cfg.hooks.clone();
         agent.budget_usd = cfg.budget_usd;
-        if let (Some(fp), Some(fm)) = (&cfg.fallback_provider, &cfg.fallback_model)
-            && let Ok(p) = make_provider(&cfg, fp)
-        {
-            agent.fallback = Some((p, fm.clone()));
-        }
+        agent.temperature = cfg.temperature;
+        let fallback = make_fallback(&cfg);
         let mut input = Input::default();
         let history = store.input_history(500).unwrap_or_default();
         let history = history.into_iter().map(|h| fold_long(&mut input, h, cfg.paste_lines)).collect();
@@ -439,6 +445,8 @@ impl App {
             mcp: Arc::new(McpHub::default()),
             first_prompt: None,
             clip_image: false,
+            fallback,
+            opened: None,
             clip_seen: clip::change_count(),
             sent_images: false,
             update: Update::None,
@@ -514,7 +522,74 @@ impl App {
         });
         if let Err(e) = saved {
             self.error(format!("{}: {e:#}", tr("Could not save the config", "Не удалось сохранить настройки")));
+        } else if self.opened.is_some() {
+            // Only what the editor changes is news.
+            self.opened = self.config_state();
         }
+    }
+
+    fn config_state(&self) -> Option<(std::time::SystemTime, Config)> {
+        let path = self.config_path.as_ref()?;
+        Some((std::fs::metadata(path).ok()?.modified().ok()?, Config::load_from(path).ok()?))
+    }
+
+    /// Opens the config file in an editor. What is changed there applies as
+    /// soon as it is saved.
+    fn open_config(&mut self) -> Result<()> {
+        let path = self.config_path.clone().ok_or_else(|| anyhow!("no config file"))?;
+        if !path.exists() {
+            self.cfg.save_to(&path)?;
+        }
+        self.opened = self.config_state();
+        let (tool, args): (_, &[&str]) = match std::env::consts::OS {
+            "windows" => ("notepad.exe", &[]),
+            "macos" => ("open", &["-t"]),
+            _ => ("xdg-open", &[]),
+        };
+        let quiet = std::process::Stdio::null;
+        let run = std::process::Command::new(tool).args(args).arg(&path).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn();
+        run.map_err(|e| anyhow!("{tool}: {e}"))?;
+        Ok(())
+    }
+
+    /// Takes over what changed in the config file since it was opened.
+    /// Returns whether anything did.
+    fn reread_config(&mut self) -> bool {
+        let (Some((seen, old)), Some(path)) = (&self.opened, &self.config_path) else { return false };
+        let Ok(now) = std::fs::metadata(path).and_then(|m| m.modified()) else { return false };
+        if now == *seen {
+            return false;
+        }
+        let old = old.clone();
+        let new = match Config::load_from(path) {
+            Ok(c) => c,
+            Err(e) => {
+                self.opened = Some((now, old));
+                self.error(format!("{}: {e:#}", tr("The config was not applied", "Настройки не применены")));
+                return true;
+            }
+        };
+        self.cfg.providers = new.providers.clone();
+        self.cfg.profiles = new.profiles.clone();
+        self.cfg.hooks = new.hooks.clone();
+        self.cfg.context_windows = new.context_windows.clone();
+        self.cfg.max_tokens = new.max_tokens.clone();
+        for id in settings::all().into_iter().filter(|id| !id.is_per_model()) {
+            let value = id.get(&new);
+            if value != id.get(&old)
+                && let Err(e) = self.change_setting(id, &value)
+            {
+                self.error(format!("{}: {e}", id.label()));
+            }
+        }
+        nyxar_core::set_limits(&self.cfg.context_windows, &self.cfg.max_tokens);
+        self.fallback = make_fallback(&self.cfg);
+        if (&new.provider, &new.model) != (&old.provider, &old.model) {
+            self.apply_model(&new.provider, &new.model, false);
+        }
+        self.opened = Some((now, new));
+        self.success(tr("Settings from the file applied.", "Настройки из файла применены."));
+        true
     }
 
     /// Called several times a second. Returns true when the screen changed.
@@ -531,6 +606,7 @@ impl App {
         }
         let mut moved = self.cfg.pet && self.pet.update(self.mood(), Instant::now());
         moved |= self.sel.expire();
+        moved |= self.reread_config();
         let pull = self.sel.pull();
         if pull != 0 {
             self.scroll = self.scroll.saturating_add_signed(pull * 2);
@@ -1262,9 +1338,10 @@ impl App {
                         tools: vec![],
                         max_tokens: 1024,
                         effort: "low".into(),
+                        temperature: None,
                     };
                     let quiet = mpsc::unbounded_channel().0;
-                    p.chat(&req, &quiet).await?;
+                    p.send(&req, &quiet).await?;
                     Ok::<String, anyhow::Error>("✓ Connection works.".into())
                 } else {
                     let n = tokio::time::timeout(std::time::Duration::from_secs(15), p.list_models()).await??.len();
@@ -1315,6 +1392,11 @@ impl App {
                 }
                 Kind::Text => m.edit = Some(id.get(&self.cfg)),
                 Kind::Open if id == settings::Id::Model => return self.open_models(),
+                Kind::Open if id == settings::Id::File => {
+                    if let Err(e) = self.open_config() {
+                        m.error = Some(e.to_string());
+                    }
+                }
                 Kind::Open => return self.open_login(),
             },
             _ => {}
@@ -1324,6 +1406,18 @@ impl App {
 
     /// Changes a setting now and in the config file.
     fn apply_setting(&mut self, id: settings::Id, value: &str) -> Result<()> {
+        self.change_setting(id, value)?;
+        // The model of this session need not be the saved one.
+        let model = self.cfg.model.clone();
+        self.save_setting(|c| {
+            let saved = std::mem::replace(&mut c.model, model.clone());
+            let _ = id.set(c, value);
+            c.model = saved;
+        });
+        Ok(())
+    }
+
+    fn change_setting(&mut self, id: settings::Id, value: &str) -> Result<()> {
         id.set(&mut self.cfg, value)?;
         match id {
             settings::Id::Language => {
@@ -1333,12 +1427,11 @@ impl App {
             settings::Id::Theme | settings::Id::Palette => self.theme = Theme::of(&self.cfg),
             settings::Id::Mode => self.set_mode(PermissionMode::parse(&self.cfg.permission_mode)),
             settings::Id::Effort => self.set_effort(value),
+            settings::Id::Answer | settings::Id::Window => nyxar_core::set_limits(&self.cfg.context_windows, &self.cfg.max_tokens),
+            settings::Id::Fallback => self.fallback = make_fallback(&self.cfg),
             // A running turn keeps its own copy; the next one gets the new values.
             _ => {}
         }
-        self.save_setting(|c| {
-            let _ = id.set(c, value);
-        });
         Ok(())
     }
 
@@ -1909,11 +2002,17 @@ impl App {
         let effort = self.status.effort.clone();
         let allow = self.cfg.allow_commands.clone();
         let budget = self.cfg.budget_usd;
+        let hooks = self.cfg.hooks.clone();
+        let temperature = self.cfg.temperature;
+        let fallback = self.fallback.clone();
         self.running = Some(tokio::spawn(async move {
             let mut a = agent.lock().await;
             a.effort = effort;
             a.allow_commands = allow;
             a.budget_usd = budget;
+            a.hooks = hooks;
+            a.temperature = temperature;
+            a.fallback = fallback;
             f(&mut a, atx).await;
         }));
     }
@@ -2431,9 +2530,10 @@ impl App {
                         tools: vec![],
                         max_tokens: 16_000,
                         effort: "medium".into(),
+                        temperature: cfg.temperature,
                     };
                     let quiet = mpsc::unbounded_channel().0;
-                    Ok::<String, anyhow::Error>(p.chat(&req, &quiet).await?.text())
+                    Ok::<String, anyhow::Error>(p.send(&req, &quiet).await?.text())
                 }
                 .await
                 .unwrap_or_else(|e| format!("Failed: {e}"));
@@ -2651,6 +2751,47 @@ mod tests {
         assert_eq!(saved.theme, "mono_light");
         assert_eq!(saved.budget_usd, Some(5.0));
         assert_eq!(saved.model, "saved-model");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn settings_from_an_editor_apply_once_saved() {
+        let dir = std::env::temp_dir().join(format!("nyxar-editor-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "model = \"saved-model\"\nbudget_usd = 1.0\n").unwrap();
+        let mut app = test_app();
+        app.config_path = Some(path.clone());
+        app.cfg.model = "only-this-session".into();
+        // Given on the command line, so not in the file.
+        app.cfg.budget_usd = Some(9.0);
+        app.opened = app.config_state();
+        let wait = || std::thread::sleep(Duration::from_millis(30));
+
+        // A change made in the menu meanwhile is not news.
+        wait();
+        app.apply_setting(settings::Id::Answer, "8k").unwrap();
+        assert!(!app.reread_config());
+        let mut saved = Config::load_from(&path).unwrap();
+        assert_eq!((saved.max_tokens.get("only-this-session"), saved.model.as_str()), (Some(&8_000), "saved-model"));
+
+        saved.max_tokens.insert("only-this-session".into(), 4_096);
+        saved.temperature = Some(0.5);
+        saved.theme = "mono_light".into();
+        saved.save_to(&path).unwrap();
+        assert!(app.reread_config());
+        assert!(!app.reread_config());
+        assert_eq!(settings::Id::Answer.get(&app.cfg), "4096");
+        assert_eq!((app.cfg.temperature, app.cfg.budget_usd), (Some(0.5), Some(9.0)));
+        assert_eq!((app.cfg.theme.as_str(), app.cfg.model.as_str()), ("mono_light", "only-this-session"));
+
+        // A slip in the file changes nothing.
+        wait();
+        std::fs::write(&path, "temperature = = 1").unwrap();
+        assert!(app.reread_config());
+        assert!(matches!(app.entries.last(), Some(Entry::Error(_))));
+        assert_eq!(app.cfg.temperature, Some(0.5));
+        assert!(!app.reread_config());
         std::fs::remove_dir_all(&dir).ok();
     }
 

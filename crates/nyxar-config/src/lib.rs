@@ -86,6 +86,8 @@ pub struct Config {
     pub language: String,
     /// Stop a session once it has cost this much, in US dollars.
     pub budget_usd: Option<f64>,
+    /// Sampling temperature, 0 to 2. OpenAI-compatible providers only.
+    pub temperature: Option<f64>,
     /// Shell command prefixes that never need approval, such as `cargo test`.
     pub allow_commands: Vec<String>,
     /// Provider to switch to when the active one fails.
@@ -111,6 +113,8 @@ pub struct Config {
     pub hooks: BTreeMap<String, Vec<String>>,
     /// Context windows in tokens, by the start of the model name.
     pub context_windows: BTreeMap<String, u64>,
+    /// The longest answer to ask for in tokens, by the start of the model name.
+    pub max_tokens: BTreeMap<String, u64>,
 }
 
 impl Default for Config {
@@ -124,6 +128,7 @@ impl Default for Config {
             palette: "traffic".into(),
             language: "en".into(),
             budget_usd: None,
+            temperature: None,
             allow_commands: Vec::new(),
             fallback_provider: None,
             fallback_model: None,
@@ -138,6 +143,7 @@ impl Default for Config {
             profiles: BTreeMap::new(),
             hooks: BTreeMap::new(),
             context_windows: BTreeMap::new(),
+            max_tokens: BTreeMap::new(),
         }
     }
 }

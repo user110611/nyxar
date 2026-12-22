@@ -18,7 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub use anthropic::AnthropicProvider;
 pub use catalog::{ModelInfo, anthropic_models, price_per_mtok};
-pub use limits::{asked_wait, context_window, is_limit, is_temporary, set_context_windows};
+pub use limits::{answer_tokens, asked_wait, context_window, for_model, is_limit, is_temporary, set_limits};
 pub use openai::OpenAiProvider;
 
 /// A tool the model may call.
@@ -39,6 +39,8 @@ pub struct ChatRequest {
     pub max_tokens: u32,
     /// low, medium, high, xhigh or max.
     pub effort: String,
+    /// Sent to OpenAI-compatible providers only.
+    pub temperature: Option<f64>,
 }
 
 /// Something that happened while a reply streamed in.
@@ -154,6 +156,35 @@ pub fn user_image(media_type: &str, data_b64: &str, text: &str) -> Value {
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn id(&self) -> &str;
+
+    /// Like [`chat`](Self::chat), but when the provider says that the answer
+    /// may not be as long as asked for, asks for a shorter one.
+    async fn send(&self, req: &ChatRequest, events: &UnboundedSender<StreamEvent>) -> Result<ChatResponse> {
+        let mut req = req.clone();
+        req.max_tokens = limits::fit_answer(&req.model, req.max_tokens);
+        for attempt in 0..4 {
+            let error = match self.chat(&req, events).await {
+                Ok(r) => return Ok(r),
+                Err(e) => e,
+            };
+            match limits::room_for_answer(&format!("{error:#}"), &req.model, req.max_tokens) {
+                None => return Err(error),
+                Some(limits::Room::Beside { left, window }) => {
+                    limits::report_context_window(&req.model, window);
+                    req.max_tokens = left;
+                }
+                Some(limits::Room::Answer(n)) => {
+                    limits::learn_answer_limit(&req.model, n);
+                    // The list of models may know better what it can do.
+                    if attempt == 0 {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(8), self.list_models()).await;
+                    }
+                    req.max_tokens = limits::fit_answer(&req.model, n);
+                }
+            }
+        }
+        self.chat(&req, events).await
+    }
 
     /// Streams one assistant turn, reporting progress on `events`.
     async fn chat(&self, req: &ChatRequest, events: &UnboundedSender<StreamEvent>) -> Result<ChatResponse>;

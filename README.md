@@ -126,7 +126,7 @@ nyxar update                            # обновиться до послед
 
 ## Конфигурация
 
-Основное меняется в меню `f2`. Остальное — в файле, путь к нему показывает `nyxar config`. Пример:
+Основное меняется в меню `f2`. Остальное — в файле: его открывает «Файл настроек» в том же меню, а путь показывает `nyxar config`. Сохраненные изменения применяются сразу, перезапуск нужен только MCP-серверам. Пример:
 
 ```toml
 provider = "anthropic"
@@ -136,6 +136,7 @@ permission_mode = "ask"        # ask | auto | plan | bypass
 language = "ru"
 palette = "traffic"            # traffic | neon | acid | amber | classic | soft
 budget_usd = 5.0
+temperature = 0.7              # от 0 до 2; Claude ее не принимает
 allow_commands = ["cargo test", "git status"]
 fallback_provider = "openrouter"
 fallback_model = "anthropic/claude-sonnet-5-5"
@@ -147,6 +148,9 @@ pet = true                     # летучая мышь Юкс рядом с п
 
 [context_windows]              # размер контекста, если nyxar его не знает
 qwen3 = 32768                  # начало имени модели = токены
+
+[max_tokens]                   # самый длинный ответ; без записи — сколько разрешит провайдер
+qwen3 = 8192
 
 [profiles.cheap]
 model = "claude-haiku-5-5"

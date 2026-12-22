@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use nyxar_config::Config;
-use nyxar_core::PermissionMode;
+use nyxar_core::{PermissionMode, for_model};
 
 use crate::i18n::tr;
 
@@ -21,10 +21,15 @@ pub enum Id {
     Model,
     Effort,
     SmallModel,
+    Answer,
+    Window,
+    Temperature,
+    Fallback,
     Keys,
     Mode,
     Allow,
     Budget,
+    File,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,14 +43,15 @@ pub enum Kind {
 }
 
 /// The menu: sections in order, with their settings.
-pub const SECTIONS: [&[Id]; 3] = [
+pub const SECTIONS: [&[Id]; 4] = [
     &[Id::Language, Id::Theme, Id::Palette, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates],
-    &[Id::Model, Id::Effort, Id::SmallModel, Id::Keys],
+    &[Id::Model, Id::Answer, Id::Window, Id::Effort, Id::Temperature, Id::Fallback, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
+    &[Id::File],
 ];
 
 pub fn section_title(i: usize) -> &'static str {
-    [tr("Interface", "Интерфейс"), tr("Model", "Модель"), tr("Permissions and limits", "Права и лимиты")][i]
+    [tr("Interface", "Интерфейс"), tr("Model", "Модель"), tr("Permissions and limits", "Права и лимиты"), tr("Everything else", "Всё остальное")][i]
 }
 
 pub fn all() -> Vec<Id> {
@@ -58,7 +64,36 @@ fn on_off(v: bool) -> String {
     if v { "on" } else { "off" }.into()
 }
 
+/// Reads a number of tokens: 8192, 16 000, 32k. Empty means none.
+fn tokens(value: &str) -> Result<Option<u64>> {
+    let v: String = value.to_lowercase().chars().filter(|c| !matches!(c, ' ' | '_' | '\u{a0}')).collect();
+    if v.is_empty() {
+        return Ok(None);
+    }
+    let (digits, unit) = match v.strip_suffix(['k', 'к']) {
+        Some(d) => (d, 1000),
+        None => (v.as_str(), 1),
+    };
+    match digits.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)) {
+        Some(n) if (16..=10_000_000).contains(&n) => Ok(Some(n)),
+        _ => bail!(tr("Enter a number of tokens such as 8192 or 32k, at least 16", "Введите число токенов, например 8192 или 32k, не меньше 16")),
+    }
+}
+
+fn set_for_model(map: &mut std::collections::BTreeMap<String, u64>, model: &str, value: &str) -> Result<()> {
+    match tokens(value)? {
+        Some(n) => map.insert(model.into(), n),
+        None => map.remove(model),
+    };
+    Ok(())
+}
+
 impl Id {
+    /// Whether the value belongs to the active model.
+    pub fn is_per_model(self) -> bool {
+        matches!(self, Self::Answer | Self::Window)
+    }
+
     pub fn kind(self) -> Kind {
         match self {
             Self::Language => Kind::Choice(&["en", "ru"]),
@@ -68,8 +103,8 @@ impl Id {
             Self::PasteLines => Kind::Choice(&["1", "3", "5", "10", "20", "0"]),
             Self::Effort => Kind::Choice(&EFFORTS),
             Self::Mode => Kind::Choice(&["ask", "accept_edits", "bypass", "plan"]),
-            Self::SmallModel | Self::Allow | Self::Budget => Kind::Text,
-            Self::Model | Self::Keys => Kind::Open,
+            Self::SmallModel | Self::Allow | Self::Budget | Self::Answer | Self::Window | Self::Temperature | Self::Fallback => Kind::Text,
+            Self::Model | Self::Keys | Self::File => Kind::Open,
         }
     }
 
@@ -86,6 +121,11 @@ impl Id {
             Self::Model => tr("Model", "Модель"),
             Self::Effort => tr("Effort", "Размышление"),
             Self::SmallModel => tr("Model for titles", "Модель для названий"),
+            Self::Answer => tr("Longest answer", "Длина ответа"),
+            Self::Window => tr("Context window", "Размер контекста"),
+            Self::Temperature => tr("Temperature", "Температура"),
+            Self::Fallback => tr("Spare model", "Запасная модель"),
+            Self::File => tr("Config file", "Файл настроек"),
             Self::Keys => tr("Providers and keys", "Провайдеры и ключи"),
             Self::Mode => tr("Permission mode", "Режим прав"),
             Self::Allow => tr("Allowed commands", "Разрешённые команды"),
@@ -124,6 +164,26 @@ impl Id {
                 "A cheap model that names sessions. Empty: the main model.",
                 "Дешёвая модель, которая называет сессии. Пусто: основная модель.",
             ),
+            Self::Answer => tr(
+                "max_tokens for the active model, such as 8192 or 32k. Empty: as much as the provider allows.",
+                "max_tokens для текущей модели, например 8192 или 32k. Пусто: сколько разрешает провайдер.",
+            ),
+            Self::Window => tr(
+                "How many tokens the active model holds. Near the end nyxar shortens the conversation. Empty: automatic.",
+                "Сколько токенов помещается в текущую модель. Ближе к концу nyxar сжимает разговор. Пусто: автоматически.",
+            ),
+            Self::Temperature => tr(
+                "0 is strict, 1 is lively, up to 2. Claude and some OpenAI models do not take it. Empty: the model's own.",
+                "0 строже, 1 живее, до 2. Claude и часть моделей OpenAI её не принимают. Пусто: как у модели.",
+            ),
+            Self::Fallback => tr(
+                "Takes over when the main one fails. Provider and model: openrouter/anthropic/claude-sonnet-5-5",
+                "Отвечает, если основная не смогла. Провайдер и модель: openrouter/anthropic/claude-sonnet-5-5",
+            ),
+            Self::File => tr(
+                "Opens it in an editor: providers, hooks, MCP servers, profiles. Applies once saved; MCP after a restart.",
+                "Откроется в редакторе: провайдеры, хуки, MCP-серверы, профили. Применится при сохранении, MCP после перезапуска.",
+            ),
             Self::Keys => tr("Connect a provider, change or test a key.", "Подключить провайдера, сменить или проверить ключ."),
             Self::Mode => tr(
                 "ask: confirm everything · auto-edit: edits run freely · auto-accept: everything runs · plan: read only.",
@@ -155,6 +215,14 @@ impl Id {
             Self::Mode => PermissionMode::parse(&c.permission_mode).as_str().into(),
             Self::Allow => c.allow_commands.join(", "),
             Self::Budget => c.budget_usd.map(|b| b.to_string()).unwrap_or_default(),
+            Self::Answer => for_model(&c.max_tokens, &c.model).map(|n| n.to_string()).unwrap_or_default(),
+            Self::Window => for_model(&c.context_windows, &c.model).map(|n| n.to_string()).unwrap_or_default(),
+            Self::Temperature => c.temperature.map(|t| t.to_string()).unwrap_or_default(),
+            Self::Fallback => match (&c.fallback_provider, &c.fallback_model) {
+                (Some(p), Some(m)) => format!("{p}/{m}"),
+                _ => String::new(),
+            },
+            Self::File => String::new(),
         }
     }
 
@@ -183,8 +251,27 @@ impl Id {
                     _ => bail!(tr("Enter an amount such as 5 or 2.50", "Введите сумму, например 5 или 2.50")),
                 };
             }
+            Self::Answer => set_for_model(&mut c.max_tokens, &c.model, value)?,
+            Self::Window => set_for_model(&mut c.context_windows, &c.model, value)?,
+            Self::Temperature => {
+                c.temperature = match value.replace(',', ".").parse::<f64>() {
+                    _ if value.is_empty() => None,
+                    Ok(t) if (0.0..=2.0).contains(&t) => Some(t),
+                    _ => bail!(tr("Enter a number from 0 to 2", "Введите число от 0 до 2")),
+                };
+            }
+            Self::Fallback => {
+                (c.fallback_provider, c.fallback_model) = match value.split_once('/') {
+                    _ if value.is_empty() => (None, None),
+                    Some((p, m)) if c.providers.contains_key(p) && !m.is_empty() => (Some(p.into()), Some(m.into())),
+                    _ => {
+                        let known = c.providers.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+                        bail!("{}: {known}", tr("Enter provider/model. Providers", "Введите провайдер/модель. Провайдеры"))
+                    }
+                };
+            }
             // Chosen in their own menus.
-            Self::Model | Self::Keys => {}
+            Self::Model | Self::Keys | Self::File => {}
         }
         Ok(())
     }
@@ -211,6 +298,11 @@ impl Id {
             (Self::Mode, m) => PermissionMode::parse(m).label().into(),
             (Self::Budget, "") => tr("no limit", "без лимита").into(),
             (Self::Budget, b) => format!("${b}"),
+            (Self::Answer, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::answer_tokens(&c.model, nyxar_core::MAX_ANSWER)),
+            (Self::Window, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::context_window(&c.model)),
+            (Self::Temperature, "") => tr("the model's own", "как у модели").into(),
+            (Self::Fallback, "") => tr("none", "нет").into(),
+            (Self::File, _) => "config.toml".into(),
             (Self::SmallModel, "") => tr("main model", "основная").into(),
             (Self::Allow, "") => tr("none", "нет").into(),
             _ => v,
@@ -261,5 +353,46 @@ mod tests {
         assert_eq!(c.budget_usd, None);
         Id::Allow.set(&mut c, " cargo test, ,git status ").unwrap();
         assert_eq!(c.allow_commands, ["cargo test", "git status"]);
+        Id::Temperature.set(&mut c, "0,7").unwrap();
+        assert_eq!(c.temperature, Some(0.7));
+        assert!(Id::Temperature.set(&mut c, "3").is_err());
+    }
+
+    #[test]
+    fn token_limits_belong_to_the_model() {
+        let mut c = Config { model: "acme/big-7b.gguf".into(), ..Default::default() };
+        c.max_tokens.insert("big".into(), 4096);
+        assert_eq!(Id::Answer.get(&c), "4096");
+        for (typed, n) in [("8192", 8192), ("16 000", 16_000), ("32k", 32_000), ("2К", 2_000)] {
+            Id::Answer.set(&mut c, typed).unwrap();
+            assert_eq!(Id::Answer.get(&c), n.to_string());
+        }
+        for typed in ["много", "5", "-1", "k", "99999999999999999999k"] {
+            assert!(Id::Answer.set(&mut c, typed).is_err(), "{typed}");
+        }
+        // Dots and slashes in the name survive the file.
+        let path = std::env::temp_dir().join(format!("nyxar-limits-{}.toml", std::process::id()));
+        c.save_to(&path).unwrap();
+        let back = Config::load_from(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(Id::Answer.get(&back), "2000");
+        c.model = "other".into();
+        assert_eq!(Id::Answer.get(&c), "");
+        c.model = "acme/big-7b.gguf".into();
+        Id::Answer.set(&mut c, "").unwrap();
+        assert_eq!(Id::Answer.get(&c), "4096");
+    }
+
+    #[test]
+    fn spare_model_needs_a_known_provider() {
+        let mut c = Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
+        Id::Fallback.set(&mut c, "openrouter/google/gemini-2.5-pro").unwrap();
+        assert_eq!((c.fallback_provider.as_deref(), c.fallback_model.as_deref()), (Some("openrouter"), Some("google/gemini-2.5-pro")));
+        assert_eq!(Id::Fallback.get(&c), "openrouter/google/gemini-2.5-pro");
+        for bad in ["nobody/x", "openrouter", "openrouter/"] {
+            assert!(Id::Fallback.set(&mut c, bad).is_err(), "{bad}");
+        }
+        Id::Fallback.set(&mut c, "").unwrap();
+        assert_eq!(c.fallback_provider, None);
     }
 }

@@ -1,4 +1,4 @@
-//! Context windows, and telling a limit that passes from one that stays.
+//! Context windows and answer lengths, and telling a limit that passes from one that stays.
 
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -7,6 +7,23 @@ use std::sync::RwLock;
 static CONFIGURED: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
 /// Reported by a provider's model list.
 static REPORTED: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
+
+/// The same three for the longest answer; the last comes from a refusal.
+static ANSWER_SET: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
+static ANSWER_REPORTED: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
+static ANSWER_LEARNED: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
+
+type Limits = RwLock<BTreeMap<String, u64>>;
+
+fn read(m: &Limits) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, u64>> {
+    m.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn put(m: &Limits, model: &str, tokens: u64) {
+    if tokens > 0 {
+        m.write().unwrap_or_else(|e| e.into_inner()).insert(model.to_string(), tokens);
+    }
+}
 
 /// Model families whose window differs from the default. The longest match wins.
 const KNOWN: &[(&str, u64)] = &[
@@ -21,29 +38,108 @@ const KNOWN: &[(&str, u64)] = &[
 ];
 const DEFAULT: u64 = 128_000;
 
-pub fn set_context_windows(windows: &BTreeMap<String, u64>) {
+/// Takes over what the config says about models.
+pub fn set_limits(windows: &BTreeMap<String, u64>, answers: &BTreeMap<String, u64>) {
     *CONFIGURED.write().unwrap_or_else(|e| e.into_inner()) = windows.clone();
+    *ANSWER_SET.write().unwrap_or_else(|e| e.into_inner()) = answers.clone();
+}
+
+/// The entry for a model: the longest key that its name starts with.
+pub fn for_model(map: &BTreeMap<String, u64>, model: &str) -> Option<u64> {
+    // OpenRouter puts the maker first: google/gemini-…
+    let bare = model.rsplit('/').next().unwrap_or(model);
+    let own = map.iter().filter(|(k, v)| **v > 0 && (model.starts_with(k.as_str()) || bare.starts_with(k.as_str())));
+    own.max_by_key(|(k, _)| k.len()).map(|(_, n)| *n)
+}
+
+pub(crate) fn report_answer_limit(model: &str, tokens: u64) {
+    put(&ANSWER_REPORTED, model, tokens);
+}
+
+pub(crate) fn learn_answer_limit(model: &str, tokens: u32) {
+    put(&ANSWER_LEARNED, model, tokens.into());
+}
+
+/// How long an answer to ask for when `wanted` tokens would be welcome. The
+/// config may raise it, unless the provider refused that much before.
+pub fn answer_tokens(model: &str, wanted: u32) -> u32 {
+    let set = for_model(&read(&ANSWER_SET), model);
+    let base = set.map_or(wanted, |n| n.try_into().unwrap_or(u32::MAX));
+    fit_answer(model, base)
+}
+
+/// `wanted`, or less if the model does not take that much.
+pub(crate) fn fit_answer(model: &str, wanted: u32) -> u32 {
+    let most = for_model(&read(&ANSWER_SET), model).or_else(|| read(&ANSWER_REPORTED).get(model).copied());
+    let learned = read(&ANSWER_LEARNED).get(model).copied();
+    [most, learned].into_iter().flatten().fold(wanted, |a, n| a.min(n.try_into().unwrap_or(u32::MAX)))
+}
+
+/// What a provider that found `max_tokens` too high would take instead.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// The model never writes more than this.
+    Answer(u32),
+    /// This much is left beside the conversation in a window of `window`.
+    Beside { left: u32, window: u64 },
+}
+
+/// Reads that from the error; `asked` is what was refused.
+pub(crate) fn room_for_answer(error: &str, model: &str, asked: u32) -> Option<Room> {
+    if is_limit(error) {
+        return None;
+    }
+    // Before the first colon stand the provider and the HTTP status.
+    let e = error.split_once(": ").map_or(error, |(_, r)| r).replace(model, "").to_lowercase();
+    let signs = ["max_tokens", "max_completion_tokens", "max_new_tokens", "completion tokens", "in the completion", "token limit must"];
+    if !signs.iter().any(|s| e.contains(s)) {
+        return None;
+    }
+    if let Some((_, rest)) = e.split_once("context length") {
+        let window = numbers(rest).next()?;
+        let before = |mark: &str| e.split_once(mark).and_then(|(head, _)| numbers(head).last());
+        let used = [" in the messages", " input tokens", " tokens from the input", " of text input"].iter().find_map(|m| before(m))?;
+        let left = window.checked_sub(used).filter(|n| *n >= 256)?.min(asked.checked_sub(1)?.into());
+        return Some(Room::Beside { left: left as u32, window });
+    }
+    let named = numbers(&e).filter(|n| (16..asked.into()).contains(n)).max();
+    // Some only say that it is too much.
+    let guess = (asked > 1024).then_some(u64::from(asked) / 4);
+    named.or(guess).map(|n| Room::Answer(n as u32))
+}
+
+/// The whole numbers in a text; 8,192 is one of them.
+fn numbers(text: &str) -> impl Iterator<Item = u64> + '_ {
+    let b = text.as_bytes();
+    let joins = |i: usize| b[i] == b',' && i > 0 && b[i - 1].is_ascii_digit() && b.get(i + 1..i + 4).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        while i < b.len() && !b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let mut digits = String::new();
+        while i < b.len() && (b[i].is_ascii_digit() || joins(i)) {
+            if b[i] != b',' {
+                digits.push(b[i] as char);
+            }
+            i += 1;
+        }
+        (!digits.is_empty()).then(|| digits.parse().unwrap_or(u64::MAX))
+    })
 }
 
 pub(crate) fn report_context_window(model: &str, tokens: u64) {
-    if tokens > 0 {
-        REPORTED.write().unwrap_or_else(|e| e.into_inner()).insert(model.to_string(), tokens);
-    }
+    put(&REPORTED, model, tokens);
 }
 
 /// How many tokens a model can hold: from the config, from the provider, or
 /// what is known about its family.
 pub fn context_window(model: &str) -> u64 {
-    // OpenRouter puts the maker first: google/gemini-…
+    let own = for_model(&read(&CONFIGURED), model).or_else(|| read(&REPORTED).get(model).copied());
+    if let Some(n) = own {
+        return n;
+    }
     let bare = model.rsplit('/').next().unwrap_or(model);
-    let set = CONFIGURED.read().unwrap_or_else(|e| e.into_inner());
-    let own = set.iter().filter(|(k, v)| **v > 0 && (model.starts_with(k.as_str()) || bare.starts_with(k.as_str()))).max_by_key(|(k, _)| k.len());
-    if let Some((_, n)) = own {
-        return *n;
-    }
-    if let Some(n) = REPORTED.read().unwrap_or_else(|e| e.into_inner()).get(model) {
-        return *n;
-    }
     KNOWN.iter().filter(|(k, _)| bare.starts_with(k)).max_by_key(|(k, _)| k.len()).map_or(DEFAULT, |(_, n)| *n)
 }
 
@@ -96,9 +192,53 @@ mod tests {
         assert_eq!(context_window("some-local-model"), DEFAULT);
         report_context_window("test-reported", 32_768);
         assert_eq!(context_window("test-reported"), 32_768);
-        set_context_windows(&BTreeMap::from([("test-".into(), 8_192), ("test-own".into(), 16_384)]));
+        set_limits(&BTreeMap::from([("test-".into(), 8_192), ("test-own".into(), 16_384)]), &BTreeMap::from([("answer-set".into(), 2_000)]));
         assert_eq!(context_window("test-own:7b"), 16_384);
         assert_eq!(context_window("test-reported"), 8_192);
+
+        assert_eq!(answer_tokens("answer-free", 64_000), 64_000);
+        report_answer_limit("answer-reported", 512);
+        assert_eq!((answer_tokens("answer-reported", 64_000), fit_answer("answer-reported", 100)), (512, 100));
+        // The config wins over the list of models, but not over a refusal.
+        report_answer_limit("answer-set:7b", 512);
+        assert_eq!((answer_tokens("x/answer-set:7b", 100), answer_tokens("answer-set:7b", 64_000)), (2_000, 2_000));
+        learn_answer_limit("answer-set:7b", 1_024);
+        assert_eq!(answer_tokens("answer-set:7b", 64_000), 1_024);
+    }
+
+    #[test]
+    fn reads_how_long_an_answer_may_be() {
+        let room = |e: &str| room_for_answer(e, "acme/m-900", 64_000);
+        for (e, n) in [
+            (r#"horde returned 400 Bad Request: {"error":{"message":"max_tokens: The token limit must be between 16 and 16384.","param":"max_tokens"}}"#, 16_384),
+            ("x returned 400 Bad Request: Invalid max_tokens value, the valid range of max_tokens is [1, 8192]", 8_192),
+            ("x returned 400 Bad Request: max_tokens is too large: 64000. This model supports at most 4,096 completion tokens, whereas you provided 64000.", 4_096),
+            ("x returned 400 Bad Request: `max_tokens` must be less than or equal to `8192`, the maximum value for this model", 8_192),
+            ("Anthropic: max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for acme/m-900", 32_000),
+            // The number in the name and the status are not limits.
+            ("x returned 400 Bad Request: max_tokens is too large for acme/m-900", 16_000),
+        ] {
+            assert_eq!(room(e), Some(Room::Answer(n)), "{e}");
+        }
+        let beside = |left, window| Some(Room::Beside { left, window });
+        assert_eq!(
+            room("x returned 400: This model's maximum context length is 32768 tokens. However, you requested 65200 tokens (1200 in the messages, 64000 in the completion)."),
+            beside(31_568, 32_768)
+        );
+        assert_eq!(
+            room("x returned 400: 'max_tokens' or 'max_completion_tokens' is too large: 64000. This model's maximum context length is 8192 tokens and your request has 1000 input tokens (64000 > 8192 - 1000)."),
+            beside(7_192, 8_192)
+        );
+        // Nothing to gain from a shorter answer.
+        for e in [
+            "x returned 400: This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.",
+            "x returned 400: This model's maximum context length is 8192 tokens. However, you requested 73000 tokens (9000 in the messages, 64000 in the completion).",
+            "x returned 429: Rate limit reached for max_tokens, limit 30000 per minute",
+            "x returned 401 Unauthorized: bad key",
+        ] {
+            assert_eq!(room(e), None, "{e}");
+        }
+        assert_eq!(room_for_answer("x: max_tokens is wrong", "m", 512), None);
     }
 
     #[test]

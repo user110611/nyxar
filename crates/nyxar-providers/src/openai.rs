@@ -1,7 +1,8 @@
 //! Any OpenAI-compatible `/chat/completions` endpoint: OpenAI, Gemini,
 //! OpenRouter, Ollama, LM Studio, vLLM and others.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
@@ -9,7 +10,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::limits::report_context_window;
+use crate::limits::{report_answer_limit, report_context_window};
 use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, StopReason, StreamEvent, Usage};
 
 pub struct OpenAiProvider {
@@ -18,6 +19,8 @@ pub struct OpenAiProvider {
     api_key: Option<String>,
     fallback_models: Vec<String>,
     http: reqwest::Client,
+    /// Models that want `max_completion_tokens` in place of `max_tokens`.
+    renamed: Mutex<BTreeSet<String>>,
 }
 
 impl OpenAiProvider {
@@ -28,6 +31,7 @@ impl OpenAiProvider {
             api_key,
             fallback_models: models,
             http: reqwest::Client::new(),
+            renamed: Mutex::default(),
         }
     }
 
@@ -145,20 +149,36 @@ impl Provider for OpenAiProvider {
             "messages": to_openai_messages(&req.system, &req.messages),
             "stream": true,
             "stream_options": {"include_usage": true},
-            "max_tokens": req.max_tokens,
         });
+        if let Some(t) = req.temperature {
+            body["temperature"] = json!(t);
+        }
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools);
         }
 
-        let resp = self.request(reqwest::Method::POST, "/chat/completions").json(&body).send().await?;
-        if !resp.status().is_success() {
+        let resp = loop {
+            let renamed = self.renamed.lock().unwrap_or_else(|e| e.into_inner()).contains(&req.model);
+            let (name, other) = if renamed { ("max_completion_tokens", "max_tokens") } else { ("max_tokens", "max_completion_tokens") };
+            body[name] = json!(req.max_tokens);
+            if let Some(b) = body.as_object_mut() {
+                b.remove(other);
+            }
+            let resp = self.request(reqwest::Method::POST, "/chat/completions").json(&body).send().await?;
+            if resp.status().is_success() {
+                break resp;
+            }
             let status = resp.status();
             let wait = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok());
             let wait = wait.map(|s| format!(" (retry after {s})")).unwrap_or_default();
             let text = resp.text().await.unwrap_or_default();
+            // The newer OpenAI models know the field by its new name only.
+            if !renamed && status == 400 && text.contains("nsupported parameter") && text.contains("max_completion_tokens") {
+                self.renamed.lock().unwrap_or_else(|e| e.into_inner()).insert(req.model.clone());
+                continue;
+            }
             bail!("{} returned {status}{wait}: {}", self.id, text.chars().take(500).collect::<String>());
-        }
+        };
 
         let mut text = String::new();
         let mut calls: BTreeMap<u64, PartialCall> = BTreeMap::new();
@@ -287,6 +307,9 @@ impl Provider for OpenAiProvider {
                         if let Some(n) = window {
                             report_context_window(&id, n);
                         }
+                        if let Some(n) = m["top_provider"]["max_completion_tokens"].as_u64() {
+                            report_answer_limit(&id, n);
+                        }
                         let context = match window {
                             Some(n) if n >= 1_000_000 => format!("{}M", n / 1_000_000),
                             Some(n) => format!("{}k", n / 1000),
@@ -325,5 +348,75 @@ mod tests {
         assert_eq!(out[2]["tool_calls"][0]["function"]["name"], "read_file");
         assert_eq!(out[3]["role"], "tool");
         assert_eq!(out[3]["tool_call_id"], "c1");
+    }
+
+    /// A server that answers `max_tokens` over `most` as AI Horde and OpenAI do.
+    async fn picky(most: u64, listed: u64) -> (String, std::sync::Arc<Mutex<Vec<Value>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = server.accept().await {
+                let mut raw = Vec::new();
+                let body = loop {
+                    let mut buf = [0; 4096];
+                    let n = s.read(&mut buf).await.unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let len = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ")?.parse::<usize>().ok()).unwrap_or(0);
+                    if body.len() >= len || n == 0 {
+                        break body.to_string();
+                    }
+                };
+                let bad = |m: String| ("400 Bad Request", json!({"error": {"message": m}}).to_string());
+                let (status, answer) = if raw.starts_with(b"GET") {
+                    ("200 OK", json!({"data": [{"id": "listed", "top_provider": {"max_completion_tokens": listed}}]}).to_string())
+                } else {
+                    let v: Value = serde_json::from_str(&body).unwrap();
+                    log.lock().unwrap().push(v.clone());
+                    let new = v["model"] == "new";
+                    match (v["max_tokens"].as_u64(), v["max_completion_tokens"].as_u64()) {
+                        (Some(_), _) if new => bad("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.".into()),
+                        (Some(n), None) | (None, Some(n)) if n > most => bad(format!("max_tokens: The token limit must be between 16 and {most}.")),
+                        _ => ("200 OK", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into()),
+                    }
+                };
+                let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).as_bytes()).await;
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn asks_for_as_much_as_the_model_takes() {
+        let (url, seen) = picky(16_384, 512).await;
+        let p = OpenAiProvider::new("picky", &url, None, vec![]);
+        let quiet = tokio::sync::mpsc::unbounded_channel().0;
+        let mut req = ChatRequest {
+            model: "plain".into(),
+            system: String::new(),
+            messages: vec![crate::user_text("hi")],
+            tools: vec![],
+            max_tokens: 64_000,
+            effort: "low".into(),
+            temperature: None,
+        };
+        let asked = |key: &str| std::mem::take(&mut *seen.lock().unwrap()).iter().map(|v| v[key].as_u64()).collect::<Vec<_>>();
+        for want in [vec![Some(64_000), Some(16_384)], vec![Some(16_384)]] {
+            assert_eq!(p.send(&req, &quiet).await.unwrap().text(), "hi");
+            assert_eq!(asked("max_tokens"), want);
+        }
+        // The refusal made it look at the list of models, which knows this one.
+        req.model = "listed".into();
+        p.send(&req, &quiet).await.unwrap();
+        assert_eq!(asked("max_tokens"), [Some(512)]);
+        // The new name of the field, then the limit.
+        (req.model, req.temperature) = ("new".into(), Some(0.5));
+        p.send(&req, &quiet).await.unwrap();
+        assert_eq!(seen.lock().unwrap().last().unwrap()["temperature"], 0.5);
+        assert_eq!(asked("max_completion_tokens"), [None, Some(64_000), Some(16_384)]);
     }
 }
