@@ -18,7 +18,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, Mous
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{
-    GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, MOUSE_EVENT, MOUSE_WHEELED,
+    DOUBLE_CLICK, FROM_LEFT_1ST_BUTTON_PRESSED, GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, MOUSE_EVENT, MOUSE_EVENT_RECORD, MOUSE_MOVED, MOUSE_WHEELED,
     RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, SHIFT_PRESSED, STD_INPUT_HANDLE, WINDOW_BUFFER_SIZE_EVENT,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
@@ -74,6 +74,7 @@ fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Resu
     const CHUNK: usize = 4096;
     let mut burst = Burst::default();
     let mut high = None;
+    let mut held = false;
     let mut out = Vec::new();
     // SAFETY: an all-zero INPUT_RECORD is valid, the buffer is CHUNK records
     // long, and each union is read as the kind EventType names.
@@ -111,17 +112,6 @@ fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Resu
                                 burst.push(event, key.unit, &mut out);
                             }
                         }
-                        // A press of the left button; moves and releases are left out.
-                        MOUSE_EVENT if r.Event.MouseEvent.dwEventFlags == 0 && r.Event.MouseEvent.dwButtonState & 1 != 0 => {
-                            let m = r.Event.MouseEvent;
-                            burst.end(&mut out);
-                            out.push(Event::Mouse(MouseEvent {
-                                kind: MouseEventKind::Down(MouseButton::Left),
-                                column: m.dwMousePosition.X.max(0) as u16,
-                                row: m.dwMousePosition.Y.max(0) as u16,
-                                modifiers: KeyModifiers::NONE,
-                            }));
-                        }
                         MOUSE_EVENT if r.Event.MouseEvent.dwEventFlags == MOUSE_WHEELED => {
                             let m = r.Event.MouseEvent;
                             let up = (m.dwButtonState as i32) > 0;
@@ -131,6 +121,18 @@ fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Resu
                                 column: m.dwMousePosition.X.max(0) as u16,
                                 row: m.dwMousePosition.Y.max(0) as u16,
                                 modifiers: modifiers(m.dwControlKeyState),
+                            }));
+                        }
+                        // The left button; moves without it are left out.
+                        MOUSE_EVENT => {
+                            let m = r.Event.MouseEvent;
+                            let Some(kind) = left_button(&m, &mut held) else { continue };
+                            burst.end(&mut out);
+                            out.push(Event::Mouse(MouseEvent {
+                                kind,
+                                column: m.dwMousePosition.X.max(0) as u16,
+                                row: m.dwMousePosition.Y.max(0) as u16,
+                                modifiers: KeyModifiers::NONE,
                             }));
                         }
                         WINDOW_BUFFER_SIZE_EVENT => {
@@ -147,6 +149,21 @@ fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Resu
                 }
             }
         }
+    }
+}
+
+/// What a mouse record says about the left button, which was `held` or not.
+fn left_button(m: &MOUSE_EVENT_RECORD, held: &mut bool) -> Option<MouseEventKind> {
+    // For the wheel the upper half of the state is the distance.
+    if m.dwEventFlags & !(MOUSE_MOVED | DOUBLE_CLICK) != 0 {
+        return None;
+    }
+    let down = m.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED != 0;
+    match (std::mem::replace(held, down), down) {
+        (false, true) => Some(MouseEventKind::Down(MouseButton::Left)),
+        (true, true) => Some(MouseEventKind::Drag(MouseButton::Left)),
+        (true, false) => Some(MouseEventKind::Up(MouseButton::Left)),
+        (false, false) => None,
     }
 }
 
@@ -327,6 +344,28 @@ mod tests {
 
     fn key(code: KeyCode, m: KeyModifiers) -> Event {
         Event::Key(KeyEvent::new(code, m))
+    }
+
+    #[test]
+    fn left_button_goes_down_drags_and_comes_up() {
+        use windows_sys::Win32::System::Console::MOUSE_WHEELED;
+        let mut held = false;
+        let mut see = |flags, state| {
+            // SAFETY: plain numbers, for which zero is fine.
+            let mut m: MOUSE_EVENT_RECORD = unsafe { std::mem::zeroed() };
+            (m.dwEventFlags, m.dwButtonState) = (flags, state);
+            left_button(&m, &mut held)
+        };
+        let left = MouseButton::Left;
+        assert_eq!(see(MOUSE_MOVED, 0), None);
+        assert_eq!(see(0, 2), None);
+        assert_eq!(see(0, 1), Some(MouseEventKind::Down(left)));
+        assert_eq!(see(MOUSE_WHEELED, 120 << 16), None);
+        assert_eq!(see(MOUSE_MOVED, 1), Some(MouseEventKind::Drag(left)));
+        assert_eq!(see(0, 0), Some(MouseEventKind::Up(left)));
+        assert_eq!(see(DOUBLE_CLICK, 1), Some(MouseEventKind::Down(left)));
+        // Let go outside the window.
+        assert_eq!(see(MOUSE_MOVED, 0), Some(MouseEventKind::Up(left)));
     }
 
     #[test]

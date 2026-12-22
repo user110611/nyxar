@@ -14,7 +14,7 @@ use crate::app::{App, Entry, Overlay, PickKind, Update, display_name};
 use crate::i18n::{msg, plural, t, tr};
 use crate::pet;
 use crate::settings::{self, Kind};
-use crate::text::{ellipsize, markdown, tokens, wrap_plain};
+use crate::text::{Join, edge, ellipsize, markdown, tokens, wrap_plain};
 use crate::theme::{SPINNER, logo};
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -58,6 +58,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // ----- transcript -----
     let total = lay_out(app, chat_area.width as usize);
     let h = chat_area.height as usize;
+    app.scroll += app.sel.grown(total, chat_area.width as usize, app.expand);
     app.scroll = app.scroll.min(total.saturating_sub(h));
     let start = total.saturating_sub(h + app.scroll);
     let visible = app.cache.slice(start, h);
@@ -65,7 +66,20 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let pad = h.saturating_sub(visible.len());
     let chat_rect = Rect { y: chat_area.y + pad as u16, height: (visible.len() as u16).min(chat_area.height), ..chat_area };
     f.render_widget(Paragraph::new(visible), chat_rect);
-    if app.scroll > 0 {
+    app.sel.placed(chat_rect, start, &app.cache);
+    for row in 0..chat_rect.height {
+        if let Some((a, b)) = app.sel.columns(start + row as usize, &app.cache) {
+            let r = Rect { x: chat_rect.x + a as u16, y: chat_rect.y + row, width: (b - a) as u16, height: 1 };
+            f.buffer_mut().set_style(r.intersection(chat_rect), th.selected());
+        }
+    }
+    if app.sel.has_note() {
+        let label = Span::styled(tr(" ✓ copied ", " ✓ скопировано "), th.ok());
+        let w = label.width() as u16;
+        let r = Rect { x: chat_area.right().saturating_sub(w + 1), y: chat_area.bottom().saturating_sub(1), width: w, height: 1 };
+        f.render_widget(Clear, r.intersection(area));
+        f.render_widget(Paragraph::new(label), r.intersection(area));
+    } else if app.scroll > 0 {
         let label = format!(" ↓ {} more · end ", app.scroll);
         let w = label.width() as u16;
         let r = Rect { x: chat_area.right().saturating_sub(w + 1), y: chat_area.bottom().saturating_sub(1), width: w, height: 1 };
@@ -272,6 +286,21 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
 pub struct Cache(Vec<(u64, Vec<Line<'static>>)>);
 
 impl Cache {
+    /// The entry that holds line `n`, and which line of it that is.
+    pub fn locate(&self, mut n: usize) -> (usize, usize) {
+        for (i, (_, lines)) in self.0.iter().enumerate() {
+            if n < lines.len() {
+                return (i, n);
+            }
+            n -= lines.len();
+        }
+        (self.0.len(), 0)
+    }
+
+    pub fn entry(&self, i: usize) -> &[Line<'static>] {
+        self.0.get(i).map_or(&[], |(_, lines)| lines)
+    }
+
     /// `n` lines from line `start` on.
     fn slice(&self, mut start: usize, n: usize) -> Vec<Line<'static>> {
         let mut out = Vec::with_capacity(n);
@@ -386,6 +415,7 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                     let first = text.trim().lines().next_back().unwrap_or("").to_string();
                     out.push(Line::from(vec![
                         Span::styled("∴ ", th.faint()),
+                        edge(Join::New),
                         Span::styled(ellipsize(&first, w.saturating_sub(16)), th.faint().add_modifier(Modifier::ITALIC)),
                         Span::styled("  ctrl+o", th.faint()),
                     ]));
@@ -401,14 +431,14 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                     Some((false, _)) => ("✗ ", th.err()),
                 };
                 let dot = if done.is_none() { SPINNER[(app.tick as usize) % SPINNER.len()] } else { "●" };
-                let mut head = vec![Span::styled(format!("{dot} "), state), Span::styled(display_name(name), th.bold())];
+                let mut head = vec![Span::styled(format!("{dot} "), state), edge(Join::New), Span::styled(display_name(name), th.bold())];
                 if !summary.is_empty() {
                     head.push(Span::styled(format!("({})", ellipsize(summary, w.saturating_sub(display_name(name).width() + 6))), th.dim()));
                 }
                 out.push(Line::from(head));
                 if let Some((ok, result)) = done {
                     let style = if *ok { th.dim() } else { state };
-                    out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), Span::styled(ellipsize(&format!("{sign}{}", msg(result)), w.saturating_sub(6)), style)]));
+                    out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), edge(Join::New), Span::styled(ellipsize(&format!("{sign}{}", msg(result)), w.saturating_sub(6)), style)]));
                 }
                 if let Some(d) = diff {
                     let limit = if app.expand { usize::MAX } else { 14 };
@@ -426,10 +456,10 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                 }
             }
             Entry::Notice(n) => {
-                out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), Span::styled(msg(n), th.dim())]));
+                out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), edge(Join::New), Span::styled(msg(n), th.dim())]));
             }
             Entry::Success(s) => {
-                out.push(Line::from(vec![Span::styled("  ✓ ", th.ok()), Span::styled(msg(s), th.dim())]));
+                out.push(Line::from(vec![Span::styled("  ✓ ", th.ok()), edge(Join::New), Span::styled(msg(s), th.dim())]));
             }
             Entry::Warning(m) => {
                 out.push(Line::raw(""));
@@ -446,14 +476,14 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                     Some((true, _)) => ("  ✓", th.ok()),
                     Some((false, _)) => ("  ✗", th.err()),
                 };
-                out.push(Line::from(vec![Span::styled("! ", state), Span::styled(command.clone(), th.bold()), Span::styled(end, state)]));
+                out.push(Line::from(vec![Span::styled("! ", state), edge(Join::New), Span::styled(command.clone(), th.bold()), Span::styled(end, state)]));
                 match output {
                     None => out.push(Line::from(Span::styled(format!("  ⎿  {}", tr("running…", "выполняется…")), th.faint()))),
                     Some((_, text)) => {
                         let all: Vec<&str> = text.lines().collect();
                         let limit = if app.expand { all.len() } else { 12 };
                         for l in all.iter().take(limit) {
-                            out.push(Line::from(vec![Span::styled("  │ ", th.faint()), Span::styled(ellipsize(&l.replace('\t', "    "), w - 4), th.dim())]));
+                            out.push(Line::from(vec![Span::styled("  │ ", th.faint()), edge(Join::New), Span::styled(ellipsize(&l.replace('\t', "    "), w - 4), th.dim())]));
                         }
                         if all.len() > limit {
                             out.push(Line::from(Span::styled(format!("  … {} · ctrl+o", more_lines(all.len() - limit)), th.faint())));
@@ -515,12 +545,12 @@ fn diff_line(app: &App, dl: &nyxar_core::diff::DiffLine, changed: Option<std::op
         DiffKind::Removed => ("- ", th.del_fg, th.del_bg, th.del_hi),
         DiffKind::Context => {
             let text = ellipsize(&dl.text.replace('\t', "    "), w.saturating_sub(10));
-            return Line::from(vec![Span::raw("   "), Span::styled(num, th.faint()), Span::styled(format!("  {text}"), th.dim())]);
+            return Line::from(vec![Span::raw("   "), Span::styled(num, th.faint()), Span::raw("  "), edge(Join::New), Span::styled(text, th.dim())]);
         }
         DiffKind::Gap => return Line::from(Span::styled("         ⋯", th.faint())),
     };
     let on = |c| if th.plain { Style::default() } else { Style::default().fg(fg).bg(c) };
-    let mut spans = vec![Span::raw("   "), Span::styled(num.clone(), th.faint()), Span::styled(sign, on(bg))];
+    let mut spans = vec![Span::raw("   "), Span::styled(num.clone(), th.faint()), Span::styled(sign, on(bg)), edge(Join::New)];
     let changed = changed.unwrap_or(0..0);
     let mut room = w.saturating_sub(10);
     for (range, style) in [(0..changed.start, on(bg)), (changed.clone(), on(hi)), (changed.end..usize::MAX, on(bg))] {

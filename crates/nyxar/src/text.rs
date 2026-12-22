@@ -7,6 +7,49 @@ use unicode_width::UnicodeWidthStr;
 use crate::code::Highlighter;
 use crate::theme::Theme;
 
+/// How a line on screen goes on from the one above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// A line of its own.
+    New,
+    /// The line above was too long and was broken at a space.
+    Space,
+    /// The same, in the middle of a long word.
+    Word,
+    /// Not text at all, such as the language above a block of code.
+    Label,
+}
+
+const EDGE: Modifier = Modifier::SLOW_BLINK;
+
+/// An empty span put where the text of a line begins. What is to its left was
+/// added for looks and is left out when the text is copied.
+pub fn edge(join: Join) -> Span<'static> {
+    let how = match join {
+        Join::New => Modifier::empty(),
+        Join::Space => Modifier::RAPID_BLINK,
+        Join::Word => Modifier::HIDDEN,
+        Join::Label => Modifier::CROSSED_OUT,
+    };
+    Span::styled("", Style::default().add_modifier(EDGE | how))
+}
+
+fn is_edge(s: &Span) -> bool {
+    s.content.is_empty() && s.style.add_modifier.contains(EDGE)
+}
+
+/// The column where the text of a line begins, and how it goes on.
+pub fn text_start(line: &Line) -> (usize, Join) {
+    let Some(i) = line.spans.iter().position(is_edge) else { return (0, Join::New) };
+    let join = match line.spans[i].style.add_modifier {
+        m if m.contains(Modifier::RAPID_BLINK) => Join::Space,
+        m if m.contains(Modifier::HIDDEN) => Join::Word,
+        m if m.contains(Modifier::CROSSED_OUT) => Join::Label,
+        _ => Join::New,
+    };
+    (line.spans[..i].iter().map(|s| s.content.width()).sum(), join)
+}
+
 /// Packs styled words into lines no wider than `width`. The first line starts
 /// with `first`, the others with `rest`.
 pub fn wrap(
@@ -18,6 +61,10 @@ pub fn wrap(
     let pw = |p: &Vec<Span<'static>>| p.iter().map(|s| s.content.width()).sum::<usize>();
     let mut lines = Vec::new();
     let mut cur: Vec<Span<'static>> = first.clone();
+    if !cur.iter().any(is_edge) {
+        cur.push(edge(Join::New));
+    }
+    let next = |join| rest.iter().cloned().chain([edge(join)]).collect::<Vec<_>>();
     let mut cur_w = pw(&first);
     let rest_w = pw(&rest);
     let max = width.max(rest_w + 10);
@@ -44,7 +91,7 @@ pub fn wrap(
                     last.content = trimmed.into();
                 }
                 lines.push(Line::from(std::mem::take(&mut cur)));
-                cur = rest.clone();
+                cur = next(Join::Space);
                 cur_w = rest_w;
                 line_has_text = false;
                 if tok.trim().is_empty() {
@@ -59,7 +106,7 @@ pub fn wrap(
                     if cur_w + chunk.width() + cw > max {
                         cur.push(Span::styled(std::mem::take(&mut chunk), *style));
                         lines.push(Line::from(std::mem::take(&mut cur)));
-                        cur = rest.clone();
+                        cur = next(Join::Word);
                         cur_w = rest_w;
                     }
                     chunk.push(ch);
@@ -154,6 +201,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
             if in_code && !lang.is_empty() {
                 let mut p = take_prefix(&rest);
                 p.push(Span::styled(format!("  {lang}"), theme.faint()));
+                p.push(edge(Join::Label));
                 out.push(Line::from(p));
             } else if !in_code {
                 // closing fence: nothing
@@ -165,6 +213,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
         if in_code {
             let mut p = take_prefix(&rest);
             p.push(Span::styled("  │ ", theme.faint()));
+            p.push(edge(Join::New));
             p.extend(colors.line(&raw.replace('\t', "    "), theme));
             out.push(Line::from(p));
             continue;
@@ -173,6 +222,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
             let h = h.trim_start_matches('#').trim();
             let p = take_prefix(&rest);
             let mut spans = p;
+            spans.push(edge(Join::New));
             spans.extend(theme.gradient(h).into_iter().map(|s| {
                 let st = s.style.add_modifier(Modifier::BOLD);
                 Span::styled(s.content, st)
@@ -184,6 +234,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
         if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
             let mut p = take_prefix(&rest);
             let pad = " ".repeat(indent);
+            p.push(edge(Join::New));
             p.push(Span::raw(format!("{pad}• ")));
             let mut r = rest.clone();
             r.push(Span::raw(format!("{pad}  ")));
@@ -192,6 +243,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
         }
         if trimmed.starts_with("|") && trimmed.ends_with('|') {
             let mut p = take_prefix(&rest);
+            p.push(edge(Join::New));
             let is_rule = trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
             if is_rule {
                 p.push(Span::styled("─".repeat(trimmed.chars().count().min(width)), theme.faint()));

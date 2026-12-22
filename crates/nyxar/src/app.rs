@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets, mask_key};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
@@ -30,6 +30,7 @@ use crate::i18n::{self, t, tr};
 use crate::input::Input;
 use crate::keys::{is_altgr, latin};
 use crate::pet::{Mood, Pet};
+use crate::select::Selection;
 use crate::settings::{self, EFFORTS, Kind};
 use crate::theme::Theme;
 use crate::update;
@@ -241,6 +242,7 @@ pub struct App {
     pub pet: Pet,
     /// Lines of the transcript that need not be laid out again.
     pub cache: crate::ui::Cache,
+    pub sel: Selection,
     /// When the request goes out again after a limit.
     pub waiting: Option<Instant>,
     pub scroll: usize,
@@ -423,6 +425,7 @@ impl App {
             tick: 0,
             pet: Pet::new(),
             cache: Default::default(),
+            sel: Default::default(),
             waiting: None,
             scroll: 0,
             expand: false,
@@ -526,7 +529,13 @@ impl App {
                 }
             });
         }
-        let moved = self.cfg.pet && self.pet.update(self.mood(), Instant::now());
+        let mut moved = self.cfg.pet && self.pet.update(self.mood(), Instant::now());
+        moved |= self.sel.expire();
+        let pull = self.sel.pull();
+        if pull != 0 {
+            self.scroll = self.scroll.saturating_add_signed(pull * 2);
+            moved = true;
+        }
         let now = clip::change_count();
         if now != self.clip_seen {
             self.clip_seen = now;
@@ -627,6 +636,17 @@ impl App {
                     self.pet.touch();
                     self.pet.play(Mood::Love);
                 }
+                MouseEventKind::Down(MouseButton::Left) if matches!(self.overlay, Overlay::None) => {
+                    self.sel.press(m.column, m.row, self.scroll == 0, &self.cache);
+                }
+                MouseEventKind::Drag(MouseButton::Left) => self.sel.drag(m.column, m.row, &self.cache),
+                MouseEventKind::Up(MouseButton::Left) if self.sel.is_held() => {
+                    self.sel.drag(m.column, m.row, &self.cache);
+                    if self.sel.release() {
+                        self.scroll = 0;
+                    }
+                    self.copy_selection();
+                }
                 MouseEventKind::ScrollUp => self.wheel(-1),
                 MouseEventKind::ScrollDown => self.wheel(1),
                 _ => {}
@@ -640,7 +660,10 @@ impl App {
         let step = |v: usize, n: isize| v.saturating_add_signed(by * n);
         match &mut self.overlay {
             Overlay::Permission(p) => p.scroll = step(p.scroll, 2),
-            Overlay::None => self.scroll = self.scroll.saturating_add_signed(-by * 3),
+            Overlay::None => {
+                self.sel.scrolled();
+                self.scroll = self.scroll.saturating_add_signed(-by * 3);
+            }
             Overlay::Text { scroll, .. } => *scroll = step(*scroll, 3),
             Overlay::Picker(p) => p.sel = step(p.sel, 1).min(p.visible().len().saturating_sub(1)),
             Overlay::Settings(m) if m.edit.is_none() => m.sel = step(m.sel, 1).min(settings::all().len() - 1),
@@ -656,6 +679,24 @@ impl App {
         if !matches!(self.overlay, Overlay::None) {
             self.on_overlay_key(k).await;
             return;
+        }
+
+        if self.sel.is_shown() {
+            match k.code {
+                KeyCode::Char('c') if ctrl => {
+                    self.copy_selection();
+                    self.sel.clear();
+                    return;
+                }
+                KeyCode::Esc => {
+                    self.sel.clear();
+                    if !self.is_running() {
+                        return;
+                    }
+                }
+                KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace | KeyCode::Delete => self.sel.clear(),
+                _ => {}
+            }
         }
 
         if ctrl && k.code == KeyCode::Char('c') {
@@ -1745,6 +1786,17 @@ impl App {
     }
 
     /// Copies the last answer, or the last code block of it.
+    fn copy_selection(&mut self) {
+        let text = self.sel.text(&self.cache);
+        if text.is_empty() {
+            return;
+        }
+        match clip::copy(&text) {
+            Ok(()) => self.sel.note_copied(),
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
     fn copy_answer(&mut self, what: &str) {
         let answer = self.entries.iter().rev().find_map(|e| match e {
             Entry::Assistant(text) => Some(text.trim()),
@@ -2420,7 +2472,7 @@ impl App {
             ("ctrl+o", "expand diffs, output, pastes and thinking", "развернуть diff, вывод, вставки и размышления"),
             ("ctrl+t", "task list", "список задач"),
             ("wheel, pgup", "scroll; end jumps back", "листать; end вернёт вниз"),
-            ("shift+drag", "select text with the mouse", "выделить текст мышью"),
+            ("drag", "select text and copy it; two clicks: a word, three: a paragraph", "выделить и скопировать текст; два клика: слово, три: абзац"),
             ("f1 / f2", "help / settings", "справка / настройки"),
         ];
         let mut s = format!("{}\n", tr("Keys", "Клавиши"));

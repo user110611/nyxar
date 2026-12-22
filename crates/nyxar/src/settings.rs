@@ -78,7 +78,7 @@ impl Id {
             Self::Language => tr("Language", "Язык"),
             Self::Theme => tr("Theme", "Тема"),
             Self::Palette => tr("Status colors", "Цвета меток"),
-            Self::Mouse => tr("Mouse wheel", "Колесо мыши"),
+            Self::Mouse => tr("Mouse", "Мышь"),
             Self::Bell => tr("Sound", "Звук"),
             Self::PasteLines => tr("Fold pastes", "Сворачивать вставки"),
             Self::Pet => tr("Yux the bat", "Летучая мышь Юкс"),
@@ -99,8 +99,8 @@ impl Id {
             Self::Theme => tr("Colors for a dark or a light terminal.", "Цвета для тёмного или светлого терминала."),
             Self::Palette => tr("Green, yellow and red for done, limits and errors.", "Зелёный, жёлтый и красный для готового, лимитов и ошибок."),
             Self::Mouse => tr(
-                "The wheel scrolls the chat. Select text with shift held. Off: the terminal handles the mouse.",
-                "Колесо листает чат, текст выделяется с зажатым shift. Выкл: мышью управляет терминал.",
+                "The wheel scrolls the chat, dragging selects text and copies it. Off: the terminal handles the mouse.",
+                "Колесо листает чат, выделенный текст сразу копируется. Выкл: мышью управляет терминал.",
             ),
             Self::Bell => tr(
                 "Ring when a long turn ends or nyxar needs an answer.",

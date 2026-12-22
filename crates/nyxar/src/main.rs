@@ -12,6 +12,7 @@ mod i18n;
 mod input;
 mod keys;
 mod pet;
+mod select;
 mod settings;
 mod text;
 mod theme;
@@ -227,7 +228,7 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
                 ev = events.next() => {
                     match ev {
                         // The pointer moving about changes nothing on screen.
-                        Some(Ok(Event::Mouse(m))) if !matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::Down(_)) => {
+                        Some(Ok(Event::Mouse(m))) if m.kind == MouseEventKind::Moved => {
                             dirty = false;
                         }
                         Some(Ok(e)) => app.on_event(e).await,
