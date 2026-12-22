@@ -12,7 +12,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Mou
 use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets, mask_key};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
-use nyxar_core::{Agent, AgentEvent, Decision, PermissionMode, PermissionRequest, SharedMode, generate_title};
+use nyxar_core::{Agent, AgentEvent, Decision, PermissionMode, PermissionRequest, SharedMode, generate_title, is_limit};
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
     ChatRequest, ChatResponse, ModelInfo, Provider, SharedProvider, StreamEvent, anthropic_models, build_provider, user_text,
@@ -122,6 +122,8 @@ pub struct PermissionPrompt {
     pub req: PermissionRequest,
     pub sel: usize,
     pub note: Option<String>,
+    /// First visible row of a long command.
+    pub scroll: usize,
 }
 
 pub enum Overlay {
@@ -237,6 +239,10 @@ pub struct App {
     pub ui_tx: UnboundedSender<UiMsg>,
     pub tick: u64,
     pub pet: Pet,
+    /// Lines of the transcript that need not be laid out again.
+    pub cache: crate::ui::Cache,
+    /// When the request goes out again after a limit.
+    pub waiting: Option<Instant>,
     pub scroll: usize,
     pub expand: bool,
     pub status: Status,
@@ -277,15 +283,14 @@ fn normalize(mut k: KeyEvent) -> KeyEvent {
     k
 }
 
-/// Whether a provider refused only for now: too many requests, no credit left
-/// or no free capacity.
-fn is_limit(error: &str) -> bool {
-    const SIGNS: [&str; 11] = [
-        "rate limit", "rate_limit", "ratelimit", "too many requests", "returned 429", "overloaded", "returned 529", "quota",
-        "credit balance", "insufficient credit", "usage limit",
-    ];
-    let e = error.to_lowercase();
-    SIGNS.iter().any(|s| e.contains(s))
+/// How Yux works with a tool.
+fn tool_mood(tool: &str) -> Mood {
+    match tool {
+        "read_file" | "grep" | "glob" => Mood::Read,
+        "write_file" | "edit_file" => Mood::Write,
+        "web_fetch" => Mood::Fetch,
+        _ => Mood::Work,
+    }
 }
 
 /// Whether a paste is too long to show in the editor as it is.
@@ -360,7 +365,8 @@ pub fn display_name(tool: &str) -> String {
 impl App {
     pub fn new(cfg: Config, store: Store, cwd: PathBuf, ui_tx: UnboundedSender<UiMsg>) -> Self {
         i18n::set_language(&cfg.language);
-        let theme = Theme::by_name(&cfg.theme);
+        let theme = Theme::of(&cfg);
+        nyxar_core::set_context_windows(&cfg.context_windows);
         let mut notice = None;
         let provider = match make_provider(&cfg, &cfg.provider) {
             Ok(p) => p,
@@ -416,6 +422,8 @@ impl App {
             ui_tx,
             tick: 0,
             pet: Pet::new(),
+            cache: Default::default(),
+            waiting: None,
             scroll: 0,
             expand: false,
             status,
@@ -528,13 +536,23 @@ impl App {
         moved
     }
 
+    /// Seconds until the request goes out again.
+    pub fn wait_left(&self) -> Option<u64> {
+        let at = self.waiting.filter(|_| self.is_running())?;
+        at.checked_duration_since(Instant::now()).map(|d| d.as_secs() + 1)
+    }
+
     /// What Yux acts out while nothing special happens.
     fn mood(&self) -> Mood {
         let busy = |e: &Entry| matches!(e, Entry::Tool { done: None, .. } | Entry::Shell { output: None, .. });
         if matches!(self.overlay, Overlay::Permission(_)) {
             Mood::Ask
-        } else if self.streaming_tool.is_some() || self.entries.iter().rev().take(20).any(busy) {
-            Mood::Work
+        } else if self.wait_left().is_some() {
+            Mood::Limit
+        } else if let Some(tool) = self.streaming_tool.as_deref() {
+            tool_mood(tool)
+        } else if let Some(e) = self.entries.iter().rev().take(20).find(|e| busy(e)) {
+            if let Entry::Tool { name, .. } = e { tool_mood(name) } else { Mood::Work }
         } else if self.is_running() {
             if self.text_open { Mood::Talk } else { Mood::Think }
         } else if !self.input.is_empty() && self.pet.touched_within(Duration::from_millis(1500)) {
@@ -605,6 +623,10 @@ impl App {
                 }
             }
             Event::Mouse(m) => match m.kind {
+                MouseEventKind::Down(_) if self.pet.is_at(m.column, m.row) => {
+                    self.pet.touch();
+                    self.pet.play(Mood::Love);
+                }
                 MouseEventKind::ScrollUp => self.wheel(-1),
                 MouseEventKind::ScrollDown => self.wheel(1),
                 _ => {}
@@ -617,7 +639,8 @@ impl App {
     fn wheel(&mut self, by: isize) {
         let step = |v: usize, n: isize| v.saturating_add_signed(by * n);
         match &mut self.overlay {
-            Overlay::None | Overlay::Permission(_) => self.scroll = self.scroll.saturating_add_signed(-by * 3),
+            Overlay::Permission(p) => p.scroll = step(p.scroll, 2),
+            Overlay::None => self.scroll = self.scroll.saturating_add_signed(-by * 3),
             Overlay::Text { scroll, .. } => *scroll = step(*scroll, 3),
             Overlay::Picker(p) => p.sel = step(p.sel, 1).min(p.visible().len().saturating_sub(1)),
             Overlay::Settings(m) if m.edit.is_none() => m.sel = step(m.sel, 1).min(settings::all().len() - 1),
@@ -783,6 +806,7 @@ impl App {
             }
             self.input.set(&waiting.join("\n"));
         }
+        self.waiting = None;
         self.warn(t("Interrupted"));
         self.pet.play(Mood::Startle);
     }
@@ -827,6 +851,14 @@ impl App {
                         other => other,
                     };
                     let choice = match code {
+                        KeyCode::PageUp => {
+                            p.scroll = p.scroll.saturating_sub(5);
+                            None
+                        }
+                        KeyCode::PageDown => {
+                            p.scroll += 5;
+                            None
+                        }
                         KeyCode::Up => {
                             p.sel = p.sel.saturating_sub(1);
                             None
@@ -1257,7 +1289,7 @@ impl App {
                 i18n::set_language(&self.cfg.language);
                 self.commands = commands::all(&self.cwd);
             }
-            settings::Id::Theme => self.theme = Theme::by_name(&self.cfg.theme),
+            settings::Id::Theme | settings::Id::Palette => self.theme = Theme::of(&self.cfg),
             settings::Id::Mode => self.set_mode(PermissionMode::parse(&self.cfg.permission_mode)),
             settings::Id::Effort => self.set_effort(value),
             // A running turn keeps its own copy; the next one gets the new values.
@@ -1963,7 +1995,7 @@ impl App {
             }
             AgentEvent::Permission(req) => {
                 self.bell();
-                self.overlay = Overlay::Permission(PermissionPrompt { req, sel: 0, note: None });
+                self.overlay = Overlay::Permission(PermissionPrompt { req, sel: 0, note: None, scroll: 0 });
             }
             AgentEvent::Message(m) => self.persist(&m),
             AgentEvent::HistoryReplaced(ms) => {
@@ -1985,6 +2017,10 @@ impl App {
             AgentEvent::Warning(w) => {
                 self.pet.play(Mood::Limit);
                 self.warn(w);
+            }
+            AgentEvent::Waiting { secs, reason } => {
+                self.warn(reason);
+                self.waiting = Some(Instant::now() + Duration::from_secs(secs));
             }
             AgentEvent::Error(e) => {
                 if is_limit(&e) {
@@ -2022,7 +2058,7 @@ impl App {
 
     fn turn_done(&mut self) {
         if !self.pet.is_sad() {
-            self.pet.play(Mood::Done);
+            self.pet.cheer(self.turn_started.elapsed());
         }
         self.running = None;
         self.thinking = false;
@@ -2626,22 +2662,6 @@ mod tests {
         app.set_mode(PermissionMode::Plan);
         let args = app.restart_args();
         assert_eq!(args, ["--permission-mode=plan", "--provider=ollama", "--model=some model", "--effort=high", "--resume=abc"]);
-    }
-
-    #[test]
-    fn tells_limits_from_failures() {
-        for e in [
-            "openai returned 429 Too Many Requests: slow down",
-            "Anthropic: rate_limit_error",
-            "Overloaded",
-            "You exceeded your current quota",
-            "Your credit balance is too low",
-        ] {
-            assert!(is_limit(e), "{e}");
-        }
-        for e in ["openai returned 401 Unauthorized", "no such file: notes-429.txt", "connection refused"] {
-            assert!(!is_limit(e), "{e}");
-        }
     }
 
     #[test]

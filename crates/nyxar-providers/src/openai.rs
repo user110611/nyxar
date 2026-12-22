@@ -9,6 +9,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::limits::report_context_window;
 use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, StopReason, StreamEvent, Usage};
 
 pub struct OpenAiProvider {
@@ -153,8 +154,10 @@ impl Provider for OpenAiProvider {
         let resp = self.request(reqwest::Method::POST, "/chat/completions").json(&body).send().await?;
         if !resp.status().is_success() {
             let status = resp.status();
+            let wait = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok());
+            let wait = wait.map(|s| format!(" (retry after {s})")).unwrap_or_default();
             let text = resp.text().await.unwrap_or_default();
-            bail!("{} returned {status}: {}", self.id, text.chars().take(500).collect::<String>());
+            bail!("{} returned {status}{wait}: {}", self.id, text.chars().take(500).collect::<String>());
         }
 
         let mut text = String::new();
@@ -277,13 +280,19 @@ impl Provider for OpenAiProvider {
             .as_array()
             .map(|a| {
                 a.iter()
-                    .filter_map(|m| m["id"].as_str())
-                    .map(|id| ModelInfo {
-                        id: id.trim_start_matches("models/").to_string(),
-                        provider: self.id.clone(),
-                        note: String::new(),
-                        context: String::new(),
-                        tier: String::new(),
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?.trim_start_matches("models/").to_string();
+                        // OpenRouter, vLLM and LM Studio each have their own name for it.
+                        let window = ["context_length", "max_model_len", "max_context_length"].iter().find_map(|k| m[*k].as_u64());
+                        if let Some(n) = window {
+                            report_context_window(&id, n);
+                        }
+                        let context = match window {
+                            Some(n) if n >= 1_000_000 => format!("{}M", n / 1_000_000),
+                            Some(n) => format!("{}k", n / 1000),
+                            None => String::new(),
+                        };
+                        Some(ModelInfo { id, provider: self.id.clone(), note: String::new(), context, tier: String::new() })
                     })
                     .collect()
             })

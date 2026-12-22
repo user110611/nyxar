@@ -6,6 +6,7 @@
 
 mod anthropic;
 mod catalog;
+mod limits;
 mod openai;
 
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub use anthropic::AnthropicProvider;
 pub use catalog::{ModelInfo, anthropic_models, price_per_mtok};
+pub use limits::{asked_wait, context_window, is_limit, is_temporary, set_context_windows};
 pub use openai::OpenAiProvider;
 
 /// A tool the model may call.

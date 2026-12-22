@@ -11,7 +11,7 @@ use nyxar_core::context_window;
 use nyxar_core::diff::DiffKind;
 
 use crate::app::{App, Entry, Overlay, PickKind, Update, display_name};
-use crate::i18n::{plural, t, tr};
+use crate::i18n::{msg, plural, t, tr};
 use crate::pet;
 use crate::settings::{self, Kind};
 use crate::text::{ellipsize, markdown, tokens, wrap_plain};
@@ -56,12 +56,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let pet_area = Rect { x: input_area.right() + 1, y: input_area.bottom().saturating_sub(pet_h), width: pet_w.saturating_sub(1), height: pet_h };
 
     // ----- transcript -----
-    let lines = transcript(app, chat_area.width as usize);
+    let total = lay_out(app, chat_area.width as usize);
     let h = chat_area.height as usize;
-    let max_scroll = lines.len().saturating_sub(h);
-    app.scroll = app.scroll.min(max_scroll);
-    let start = lines.len().saturating_sub(h + app.scroll);
-    let visible: Vec<Line> = lines.into_iter().skip(start).take(h).collect();
+    app.scroll = app.scroll.min(total.saturating_sub(h));
+    let start = total.saturating_sub(h + app.scroll);
+    let visible = app.cache.slice(start, h);
     // Anchor to the bottom like a terminal.
     let pad = h.saturating_sub(visible.len());
     let chat_rect = Rect { y: chat_area.y + pad as u16, height: (visible.len() as u16).min(chat_area.height), ..chat_area };
@@ -119,6 +118,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             None if app.thinking => t("Thinking").to_string(),
             None => t("Working").to_string(),
         };
+        let word = match app.wait_left() {
+            Some(s) => tr("Limit reached, trying again in {s}s", "Лимит, повтор через {s} с").replace("{s}", &s.to_string()),
+            None => word,
+        };
         let phase = (app.tick % 30) as f32 / 30.0;
         let mut spans = vec![Span::styled(format!(" {} ", SPINNER[(app.tick as usize) % SPINNER.len()]), th.bold())];
         spans.extend(th.shimmer(&format!("{word}…"), phase));
@@ -174,6 +177,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         });
     }
 
+    app.pet.area = pet_area;
     if app.pet.visible {
         f.render_widget(Paragraph::new(app.pet.frame().lines(&th)), pet_area);
     }
@@ -263,13 +267,79 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     Line::from(v)
 }
 
-/// All transcript lines for the current width.
-fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
+/// The transcript as lines, entry by entry, each with a key for what it shows.
+#[derive(Default)]
+pub struct Cache(Vec<(u64, Vec<Line<'static>>)>);
+
+impl Cache {
+    /// `n` lines from line `start` on.
+    fn slice(&self, mut start: usize, n: usize) -> Vec<Line<'static>> {
+        let mut out = Vec::with_capacity(n);
+        for (_, lines) in &self.0 {
+            if start >= lines.len() {
+                start -= lines.len();
+                continue;
+            }
+            out.extend(lines[start..].iter().take(n - out.len()).cloned());
+            start = 0;
+            if out.len() == n {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// Lays out the entries that changed since the last time. Returns how many
+/// lines there are in all.
+fn lay_out(app: &mut App, width: usize) -> usize {
+    let mut cache = std::mem::take(&mut app.cache);
+    cache.0.truncate(app.entries.len());
+    let last = app.entries.len().saturating_sub(1);
+    for (i, e) in app.entries.iter().enumerate() {
+        let key = entry_key(app, e, i == last, width);
+        match cache.0.get_mut(i) {
+            Some((k, _)) if *k == key => {}
+            Some(slot) => *slot = (key, entry_lines(app, e, i == last, width)),
+            None => cache.0.push((key, entry_lines(app, e, i == last, width))),
+        }
+    }
+    let total = cache.0.iter().map(|(_, l)| l.len()).sum();
+    app.cache = cache;
+    total
+}
+
+/// Changes whenever the lines of an entry would.
+fn entry_key(app: &App, e: &Entry, is_last: bool, width: usize) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (app.theme, app.expand, width, crate::i18n::is_russian()).hash(&mut h);
+    std::mem::discriminant(e).hash(&mut h);
+    match e {
+        Entry::Banner => (&app.status.model, &app.cwd).hash(&mut h),
+        Entry::User { text, full } => (text, full).hash(&mut h),
+        Entry::Thinking(s) => (s, is_last).hash(&mut h),
+        Entry::Assistant(s) | Entry::Notice(s) | Entry::Success(s) | Entry::Warning(s) | Entry::Error(s) => s.hash(&mut h),
+        Entry::Tool { name, summary, done, diff, .. } => {
+            (name, summary, done).hash(&mut h);
+            // The spinner turns.
+            done.is_none().then_some(app.tick).hash(&mut h);
+            for l in diff.iter().flat_map(|d| &d.lines) {
+                (&l.text, l.line_no).hash(&mut h);
+            }
+        }
+        Entry::Shell { command, output } => (command, output).hash(&mut h),
+        Entry::Aside { title, body } => (title, body).hash(&mut h),
+    }
+    h.finish()
+}
+
+/// The lines of one entry for the current width.
+fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'static>> {
     let th = app.theme;
     let w = width.saturating_sub(2).max(20);
     let mut out: Vec<Line<'static>> = Vec::new();
-    let last = app.entries.len().saturating_sub(1);
-    for (idx, e) in app.entries.iter().enumerate() {
+    {
         match e {
             Entry::Banner => {
                 out.push(Line::raw(""));
@@ -309,7 +379,7 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                     out.push(Line::raw(""));
                     let st = th.faint().add_modifier(Modifier::ITALIC);
                     out.extend(wrap_plain(text.trim(), st, w, vec![Span::styled("∴ ", th.faint())], vec![Span::raw("  ")]));
-                } else if idx == last {
+                } else if is_last {
                     // Only the current, still-streaming thought is shown; once
                     // the reply or a tool follows, it collapses away.
                     out.push(Line::raw(""));
@@ -338,10 +408,11 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                 out.push(Line::from(head));
                 if let Some((ok, result)) = done {
                     let style = if *ok { th.dim() } else { state };
-                    out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), Span::styled(ellipsize(&format!("{sign}{result}"), w.saturating_sub(6)), style)]));
+                    out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), Span::styled(ellipsize(&format!("{sign}{}", msg(result)), w.saturating_sub(6)), style)]));
                 }
                 if let Some(d) = diff {
                     let limit = if app.expand { usize::MAX } else { 14 };
+                    let changed = changed_words(&d.lines);
                     for (i, dl) in d.lines.iter().enumerate() {
                         if i >= limit {
                             out.push(Line::from(Span::styled(
@@ -350,23 +421,23 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                             )));
                             break;
                         }
-                        out.push(diff_line(app, dl, w));
+                        out.push(diff_line(app, dl, changed.get(i).cloned().flatten(), w));
                     }
                 }
             }
             Entry::Notice(n) => {
-                out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), Span::styled(n.clone(), th.dim())]));
+                out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), Span::styled(msg(n), th.dim())]));
             }
             Entry::Success(s) => {
-                out.push(Line::from(vec![Span::styled("  ✓ ", th.ok()), Span::styled(s.clone(), th.dim())]));
+                out.push(Line::from(vec![Span::styled("  ✓ ", th.ok()), Span::styled(msg(s), th.dim())]));
             }
             Entry::Warning(m) => {
                 out.push(Line::raw(""));
-                out.extend(wrap_plain(m, th.warn(), w, vec![Span::styled("⚠ ", th.warn())], vec![Span::raw("  ")]));
+                out.extend(wrap_plain(&msg(m), th.warn(), w, vec![Span::styled("⚠ ", th.warn())], vec![Span::raw("  ")]));
             }
             Entry::Error(e) => {
                 out.push(Line::raw(""));
-                out.extend(wrap_plain(e, th.err(), w, vec![Span::styled("✗ ", th.err())], vec![Span::raw("  ")]));
+                out.extend(wrap_plain(&msg(e), th.err(), w, vec![Span::styled("✗ ", th.err())], vec![Span::raw("  ")]));
             }
             Entry::Shell { command, output } => {
                 out.push(Line::raw(""));
@@ -377,7 +448,7 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                 };
                 out.push(Line::from(vec![Span::styled("! ", state), Span::styled(command.clone(), th.bold()), Span::styled(end, state)]));
                 match output {
-                    None => out.push(Line::from(Span::styled("  ⎿  running…", th.faint()))),
+                    None => out.push(Line::from(Span::styled(format!("  ⎿  {}", tr("running…", "выполняется…")), th.faint()))),
                     Some((_, text)) => {
                         let all: Vec<&str> = text.lines().collect();
                         let limit = if app.expand { all.len() } else { 12 };
@@ -409,34 +480,60 @@ fn more_lines(n: usize) -> String {
         .replace("{lines}", plural(n, ["line", "lines"], ["строка", "строки", "строк"]))
 }
 
-fn diff_line(app: &App, dl: &nyxar_core::diff::DiffLine, w: usize) -> Line<'static> {
+/// For lines that were rewritten, the part that differs, in characters.
+fn changed_words(lines: &[nyxar_core::diff::DiffLine]) -> Vec<Option<std::ops::Range<usize>>> {
+    let mut out = vec![None; lines.len()];
+    let run = |from: usize, kind: DiffKind| lines[from..].iter().take_while(|l| l.kind == kind).count();
+    let mut i = 0;
+    while i < lines.len() {
+        let old = run(i, DiffKind::Removed);
+        let new = run(i + old, DiffKind::Added);
+        // Only lines that pair up one to one are the same line, rewritten.
+        for k in (0..old).filter(|_| old == new) {
+            let a: Vec<char> = lines[i + k].text.chars().collect();
+            let b: Vec<char> = lines[i + old + k].text.chars().collect();
+            let short = a.len().min(b.len());
+            let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count().min(short - head);
+            // With little in common, marking it all says nothing.
+            let common = a[..head].iter().chain(&a[a.len() - tail..]).filter(|c| !c.is_whitespace()).count();
+            if common * 3 >= a.len().max(b.len()) {
+                out[i + k] = Some(head..a.len() - tail);
+                out[i + old + k] = Some(head..b.len() - tail);
+            }
+        }
+        i += (old + new).max(1);
+    }
+    out
+}
+
+fn diff_line(app: &App, dl: &nyxar_core::diff::DiffLine, changed: Option<std::ops::Range<usize>>, w: usize) -> Line<'static> {
     let th = app.theme;
     let num = dl.line_no.map(|n| format!("{n:>5} ")).unwrap_or_else(|| "      ".into());
-    let text = ellipsize(&dl.text.replace('\t', "    "), w.saturating_sub(10));
-    match dl.kind {
-        DiffKind::Added => {
-            let style = if th.plain { Style::default() } else { Style::default().fg(th.add_fg).bg(th.add_bg) };
-            let fill = w.saturating_sub(8 + num.len() + text.width());
-            Line::from(vec![
-                Span::raw("   "),
-                Span::styled(num, th.faint()),
-                Span::styled(format!("+ {text}{}", " ".repeat(fill)), style),
-            ])
+    let (sign, fg, bg, hi) = match dl.kind {
+        DiffKind::Added => ("+ ", th.add_fg, th.add_bg, th.add_hi),
+        DiffKind::Removed => ("- ", th.del_fg, th.del_bg, th.del_hi),
+        DiffKind::Context => {
+            let text = ellipsize(&dl.text.replace('\t', "    "), w.saturating_sub(10));
+            return Line::from(vec![Span::raw("   "), Span::styled(num, th.faint()), Span::styled(format!("  {text}"), th.dim())]);
         }
-        DiffKind::Removed => {
-            let style = if th.plain { Style::default() } else { Style::default().fg(th.del_fg).bg(th.del_bg) };
-            let fill = w.saturating_sub(8 + num.len() + text.width());
-            Line::from(vec![
-                Span::raw("   "),
-                Span::styled(num, th.faint()),
-                Span::styled("- ", style),
-                Span::styled(text, style.add_modifier(Modifier::CROSSED_OUT)),
-                Span::styled(" ".repeat(fill), style),
-            ])
+        DiffKind::Gap => return Line::from(Span::styled("         ⋯", th.faint())),
+    };
+    let on = |c| if th.plain { Style::default() } else { Style::default().fg(fg).bg(c) };
+    let mut spans = vec![Span::raw("   "), Span::styled(num.clone(), th.faint()), Span::styled(sign, on(bg))];
+    let changed = changed.unwrap_or(0..0);
+    let mut room = w.saturating_sub(10);
+    for (range, style) in [(0..changed.start, on(bg)), (changed.clone(), on(hi)), (changed.end..usize::MAX, on(bg))] {
+        let part: String = dl.text.chars().skip(range.start).take(range.end - range.start).collect();
+        let part = ellipsize(&part.replace('\t', "    "), room);
+        room = room.saturating_sub(part.width());
+        spans.push(Span::styled(part, style));
+        if room == 0 {
+            break;
         }
-        DiffKind::Context => Line::from(vec![Span::raw("   "), Span::styled(num, th.faint()), Span::styled(format!("  {text}"), th.dim())]),
-        DiffKind::Gap => Line::from(Span::styled("         ⋯", th.faint())),
     }
+    spans.push(Span::styled(" ".repeat((w.saturating_sub(8 + num.len())).saturating_sub(w.saturating_sub(10) - room)), on(bg)));
+    Line::from(spans)
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -448,7 +545,7 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 fn panel<'a>(app: &App, title: &str) -> Block<'a> {
     let th = app.theme;
     let mut t = vec![Span::raw(" ")];
-    t.extend(th.gradient(title));
+    t.extend(th.gradient(&msg(title)));
     t.push(Span::raw(" "));
     Block::default()
         .borders(Borders::ALL)
@@ -457,14 +554,41 @@ fn panel<'a>(app: &App, title: &str) -> Block<'a> {
         .title(Line::from(t))
 }
 
-fn draw_permission(f: &mut Frame, app: &App, area: Rect) {
+/// Breaks text into rows of at most `width` columns, leaving out nothing.
+fn hard_wrap(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.replace('\t', "    ").lines() {
+        let (mut row, mut used) = (String::new(), 0);
+        // Control characters would hide what follows them.
+        for c in line.chars().map(|c| if c.is_control() { '�' } else { c }) {
+            let cw = c.to_string().width();
+            if used + cw > width {
+                out.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(c);
+            used += cw;
+        }
+        out.push(row);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+fn draw_permission(f: &mut Frame, full: &mut App, area: Rect) {
+    let app = &*full;
     let Overlay::Permission(p) = &app.overlay else { return };
     let th = app.theme;
     // Leaves Yux in sight where the command still has room.
     let pet_w = if app.pet.visible && area.width >= 100 { pet::W as u16 } else { 0 };
     let w = area.width.saturating_sub(4 + pet_w).min(100);
-    let detail_lines: Vec<&str> = p.req.detail.lines().collect();
-    let shown = detail_lines.len().min(12);
+    // Every character of what is about to run can be seen: long lines wrap,
+    // many lines scroll.
+    let detail = hard_wrap(&p.req.detail, (w as usize).saturating_sub(4).max(10));
+    let shown = detail.len().min((area.height as usize).saturating_sub(13).clamp(3, 16));
+    let scroll = p.scroll.min(detail.len() - shown);
     let h = (shown + 10) as u16;
     let r = Rect { x: area.x + 2, y: area.bottom().saturating_sub(h + 1), width: w, height: h };
     f.render_widget(Clear, r);
@@ -478,11 +602,16 @@ fn draw_permission(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(format!("  {}", ellipsize(&p.req.summary, iw.saturating_sub(20))), th.text()),
     ])];
     lines.push(Line::raw(""));
-    for l in detail_lines.iter().take(shown) {
-        lines.push(Line::from(vec![Span::styled("│ ", th.faint()), Span::styled(ellipsize(l, iw - 2), th.dim())]));
+    for l in &detail[scroll..scroll + shown] {
+        lines.push(Line::from(vec![Span::styled("│ ", th.faint()), Span::styled(l.clone(), th.text())]));
     }
-    if detail_lines.len() > shown {
-        lines.push(Line::from(Span::styled(format!("… {}", more_lines(detail_lines.len() - shown)), th.faint())));
+    if detail.len() > shown {
+        let pos = format!("{}–{} / {}", scroll + 1, scroll + shown, detail.len());
+        let left = scroll + shown < detail.len();
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {pos}"), if left { th.warn() } else { th.dim() }),
+            Span::styled(tr(" · pgup/pgdn: the whole command", " · pgup/pgdn: вся команда"), th.faint()),
+        ]));
     }
     lines.push(Line::raw(""));
     let opts = [t("Allow once"), t("Allow for this session"), t("Deny and tell nyxar what to do instead")];
@@ -497,6 +626,9 @@ fn draw_permission(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(Span::styled(format!("   {}", t("↑↓ select · enter confirm · esc deny")), th.faint())));
     }
     f.render_widget(Paragraph::new(lines), inner);
+    if let Overlay::Permission(p) = &mut full.overlay {
+        p.scroll = scroll;
+    }
 }
 
 fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
@@ -570,7 +702,7 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
     }
     f.render_widget(Paragraph::new(lines), inner);
     let hint = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner };
-    f.render_widget(Paragraph::new(Span::styled(ellipsize(&p.hint, iw), th.faint())), hint);
+    f.render_widget(Paragraph::new(Span::styled(ellipsize(&msg(&p.hint), iw), th.faint())), hint);
 }
 
 fn draw_login(f: &mut Frame, app: &App, area: Rect) {
@@ -600,10 +732,10 @@ fn draw_login(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::raw(""));
     }
     if let Some(m) = &form.message {
-        lines.extend(wrap_plain(m, th.marked(m).unwrap_or(th.dim()), iw, vec![], vec![]));
+        lines.extend(wrap_plain(&msg(m), th.marked(m).unwrap_or(th.dim()), iw, vec![], vec![]));
     }
     lines.push(Line::from(Span::styled(t("Stored in the system keychain, never in plain text"), th.faint())));
-    lines.push(Line::from(Span::styled("enter save · ctrl+t test · tab next field · esc back", th.faint())));
+    lines.push(Line::from(Span::styled(tr("enter save · ctrl+t test · tab next field · esc back", "enter сохранить · ctrl+t проверить · tab следующее поле · esc назад"), th.faint())));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -719,6 +851,59 @@ mod tests {
             s.push('\n');
         }
         s
+    }
+
+    #[test]
+    fn permission_text_loses_nothing() {
+        let cmd = format!("echo {} && rm -rf важное\nпривет\u{1b}[8m", "х".repeat(300));
+        let rows = hard_wrap(&cmd, 40);
+        assert!(rows.iter().all(|r| r.width() <= 40));
+        assert_eq!(rows.concat(), cmd.replace('\n', "").replace('\u{1b}', "�"));
+    }
+
+    #[tokio::test]
+    async fn cached_lines_equal_fresh_ones() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { provider: "ollama".into(), providers: nyxar_config::builtin_providers(), ..Default::default() };
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        let same = |app: &mut App| {
+            let n = lay_out(app, 80);
+            let cached = app.cache.slice(0, n);
+            app.cache = Cache::default();
+            assert_eq!(lay_out(app, 80), n);
+            assert_eq!(cached, app.cache.slice(0, n));
+            assert_eq!(app.cache.slice(2, 3), cached[2..5]);
+        };
+        app.entries.push(Entry::Assistant("one".into()));
+        same(&mut app);
+        let Some(Entry::Assistant(s)) = app.entries.last_mut() else { panic!() };
+        s.push_str("\n```rust\nlet x = 1;\n```");
+        same(&mut app);
+        app.entries.push(Entry::Tool { id: "1".into(), name: "bash".into(), summary: "ls".into(), done: None, diff: None });
+        same(&mut app);
+        app.tick += 1;
+        same(&mut app);
+        let Some(Entry::Tool { done, .. }) = app.entries.last_mut() else { panic!() };
+        *done = Some((true, "ok".into()));
+        same(&mut app);
+        app.expand = true;
+        app.theme = Theme::light();
+        same(&mut app);
+        app.entries.truncate(1);
+        same(&mut app);
+    }
+
+    #[test]
+    fn marks_only_the_words_that_changed() {
+        let of = |old: &str, new: &str| {
+            let d = nyxar_core::diff::diff(old, new, 3);
+            changed_words(&d.lines).into_iter().flatten().collect::<Vec<_>>()
+        };
+        assert_eq!(of("let a = 10;\n", "let a = 25;\n"), [8..10, 8..10]);
+        assert_eq!(of("while x < n - 1 {\n", "while x < n {\n"), [12..16, 12..12]);
+        assert!(of("one\n", "другое совсем\n").is_empty());
+        assert!(of("a = 1\nb = 2\n", "a = 3\n").is_empty());
     }
 
     #[tokio::test]

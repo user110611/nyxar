@@ -4,7 +4,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub struct Theme {
     pub fg: Color,
     pub bright: Color,
@@ -25,7 +25,32 @@ pub struct Theme {
     pub sel_bg: Color,
     pub sel_fg: Color,
     pub code: Color,
+    pub keyword: Color,
+    pub string: Color,
+    pub number: Color,
+    /// The words that differ within a changed line.
+    pub add_hi: Color,
+    pub del_hi: Color,
     pub plain: bool,
+}
+
+/// Name, then the colors for done, attention and failed.
+pub const PALETTES: [(&str, u32, u32, u32); 6] = [
+    ("traffic", 0x00D84A, 0xFFD000, 0xFF3B30),
+    ("neon", 0x00FF66, 0xFFEA00, 0xFF1F44),
+    ("acid", 0xA6FF00, 0xFFF200, 0xFF2E88),
+    ("amber", 0x1FE07A, 0xFF9F0A, 0xFF3347),
+    ("classic", 0x00FF00, 0xFFFF00, 0xFF0000),
+    ("soft", 0x6EC87D, 0xE6BE55, 0xF26969),
+];
+
+/// Relative luminance as WCAG defines it, 0 to 1.
+fn luminance(c: [f32; 3]) -> f32 {
+    let [r, g, b] = c.map(|v| {
+        let v = v / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 const fn grey(v: u8) -> Color {
@@ -52,8 +77,14 @@ impl Theme {
             sel_bg: grey(229),
             sel_fg: grey(10),
             code: grey(200),
+            keyword: Color::Rgb(97, 175, 255),
+            string: Color::Rgb(198, 160, 255),
+            number: Color::Rgb(86, 214, 214),
+            add_hi: Color::Reset,
+            del_hi: Color::Reset,
             plain: false,
         }
+        .palette(PALETTES[0].0)
     }
 
     pub fn light() -> Self {
@@ -75,8 +106,14 @@ impl Theme {
             sel_bg: grey(25),
             sel_fg: grey(245),
             code: grey(60),
+            keyword: Color::Rgb(0, 82, 180),
+            string: Color::Rgb(116, 44, 176),
+            number: Color::Rgb(0, 112, 120),
+            add_hi: Color::Reset,
+            del_hi: Color::Reset,
             plain: false,
         }
+        .palette(PALETTES[0].0)
     }
 
     /// No colors at all, for NO_COLOR.
@@ -99,8 +136,43 @@ impl Theme {
             sel_bg: Color::Reset,
             sel_fg: Color::Reset,
             code: Color::Reset,
+            keyword: Color::Reset,
+            string: Color::Reset,
+            number: Color::Reset,
+            add_hi: Color::Reset,
+            del_hi: Color::Reset,
             plain: true,
         }
+    }
+
+    pub fn of(cfg: &nyxar_config::Config) -> Self {
+        Self::by_name(&cfg.theme).palette(&cfg.palette)
+    }
+
+    /// The same theme with other status colors.
+    pub fn palette(mut self, name: &str) -> Self {
+        if self.plain {
+            return self;
+        }
+        let (_, ok, warn, err) = *PALETTES.iter().find(|p| p.0 == name).unwrap_or(&PALETTES[0]);
+        let rgb = |c: [f32; 3]| Color::Rgb(c[0].round() as u8, c[1].round() as u8, c[2].round() as u8);
+        let of = |c: u32| [(c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32];
+        let light = self.grad_from < self.grad_to;
+        // Bright colors cannot be read on white, so they get darker there.
+        let readable = |c: u32| {
+            let mut c = of(c);
+            while light && 1.05 / (luminance(c) + 0.05) < 4.8 {
+                c = c.map(|v| v * 0.96);
+            }
+            rgb(c)
+        };
+        let base = if light { 255.0 } else { 10.0 };
+        let tint = |c: u32, part: f32| rgb(of(c).map(|v| base + (v - base) * part));
+        (self.ok, self.warn, self.err) = (readable(ok), readable(warn), readable(err));
+        let (weak, strong) = if light { (0.15, 0.36) } else { (0.22, 0.42) };
+        (self.add_bg, self.add_hi) = (tint(ok, weak), tint(ok, strong));
+        (self.del_bg, self.del_hi) = (tint(err, weak), tint(err, strong));
+        self
     }
 
     pub fn by_name(name: &str) -> Self {
@@ -262,3 +334,26 @@ pub fn logo(theme: &Theme) -> Vec<Line<'static>> {
 }
 
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palettes_are_readable() {
+        let lum = |c: Color| match c {
+            Color::Rgb(r, g, b) => luminance([r, g, b].map(f32::from)),
+            _ => panic!("not rgb"),
+        };
+        for (name, ..) in PALETTES {
+            for (th, bg) in [(Theme::dark(), Color::Rgb(10, 10, 10)), (Theme::light(), Color::Rgb(255, 255, 255))] {
+                let th = th.palette(name);
+                for (what, fg, bg) in [("ok", th.ok, bg), ("warn", th.warn, bg), ("err", th.err, bg), ("add", th.add_fg, th.add_hi), ("del", th.del_fg, th.del_hi)] {
+                    let (a, b) = (lum(fg).max(lum(bg)), lum(fg).min(lum(bg)));
+                    let contrast = (a + 0.05) / (b + 0.05);
+                    assert!(contrast >= 4.0, "{name} {what}: {contrast:.1}");
+                }
+            }
+        }
+    }
+}

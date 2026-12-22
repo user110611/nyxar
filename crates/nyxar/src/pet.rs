@@ -3,7 +3,8 @@
 //! Every animation is a pure function of the mood and the time since it
 //! began. Two pixels share one character cell, one above the other.
 
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -15,6 +16,20 @@ pub const W: usize = 19;
 pub const H: usize = 8;
 /// Without a key press for this long Yux falls asleep.
 const SLEEPY: Duration = Duration::from_secs(90);
+
+/// Whether it is the season for a hat.
+static HAT: AtomicBool = AtomicBool::new(false);
+
+/// From December 20 to January 10, by the days since 1970.
+fn is_hat_season(days: u64) -> bool {
+    // Day of the year in a calendar whose years begin in March.
+    let z = days + 719_468;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    // December 1 is day 275, January 1 is day 306.
+    (294..=315).contains(&doy)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mood {
@@ -37,6 +52,20 @@ pub enum Mood {
     Fail,
     Startle,
     Love,
+    /// Goes through files.
+    Read,
+    /// Changes a file.
+    Write,
+    /// Flies off to the web and back.
+    Fetch,
+    /// Other ways to be happy, after longer work.
+    Loop,
+    Dance,
+    Party,
+    /// Chases a firefly.
+    Hunt,
+    Swing,
+    Hop,
 }
 
 impl Mood {
@@ -50,6 +79,12 @@ impl Mood {
             Self::Fail => 5000,
             Self::Startle => 1200,
             Self::Love => 2700,
+            Self::Loop => 2880,
+            Self::Dance => 3600,
+            Self::Party => 5000,
+            Self::Hunt => 5400,
+            Self::Swing => 4320,
+            Self::Hop => 2160,
             _ => 0,
         })
     }
@@ -124,6 +159,8 @@ struct Pose {
     feet: bool,
     /// Head down.
     flip: bool,
+    /// Wears a New Year hat.
+    hat: bool,
 }
 
 impl Default for Pose {
@@ -139,6 +176,7 @@ impl Default for Pose {
             mouth: false,
             feet: true,
             flip: false,
+            hat: HAT.load(Ordering::Relaxed),
         }
     }
 }
@@ -195,6 +233,13 @@ impl Pose {
                     _ => continue,
                 };
                 put(x as i32 + 4, y as i32, p);
+            }
+        }
+        if self.hat {
+            // Between the ears, wherever they are.
+            let y = if self.ears == Ears::Down { 1 } else { 0 };
+            for (x, dy, p) in [(7, 0, Px::Err), (8, 0, Px::Shade), (6, 1, Px::Err), (7, 1, Px::Err), (8, 1, Px::Err)] {
+                put(x, y + dy, p);
             }
         }
         for (wing, right) in [(self.left, false), (self.right, true)] {
@@ -334,12 +379,98 @@ pub fn frame(mood: Mood, t: u64) -> Frame {
             Pose { ears: Ears::Down, eyes, glow: Px::Err, ..Pose::wings(Down) }.draw()
         }
         Mood::Startle => Pose::wings(if t < 450 { Up } else { Spread }).draw(),
+        Mood::Read => {
+            // The eyes run along the lines of a page held in the wing.
+            let eyes = [Eyes::Left, Eyes::Open, Eyes::Right, Eyes::Right][step(270, 4) as usize];
+            let mut f = Pose { eyes, ..Pose::wings(Folded) }.draw();
+            for y in 2..8 {
+                for x in 15..19 {
+                    let ink = y % 2 == 1 && x < 18 && !(t / 270 + y as u64).is_multiple_of(7);
+                    f = f.dot(x, y, if ink { Px::None } else { Px::Shade });
+                }
+            }
+            f
+        }
+        Mood::Write => {
+            // Taps with one wing, then the other; the letters fly up.
+            let k = step(135, 4);
+            let (left, right) = if k < 2 { (Mid, Down) } else { (Down, Mid) };
+            let f = Pose { left, right, eyes: if step(1080, 3) == 2 { Eyes::Left } else { Eyes::Open }, ..Pose::default() }.draw();
+            let y = |n: u64| 2 - ((t / 135 + n) % 3) as usize;
+            f.dot(1, y(0), Px::Ok).dot(16, y(1), Px::Ok).dot(18, y(2), Px::Shade)
+        }
+        Mood::Fetch => {
+            // Out on one side, in on the other.
+            let x = 2 + (step(90, 24) as i32 * 2 + 21) % 42 - 21;
+            Pose { x, ..Pose::flying(flap(90)) }.draw()
+        }
+        Mood::Loop => {
+            // A round: across and out, head down on the way back.
+            let k = (t / 90) as i32;
+            match k {
+                0..8 => Pose { x: 2 + k * 2, glow: Px::Ok, ..Pose::flying(flap(90)) },
+                8..24 => Pose { x: 18 - (k - 8) * 2, flip: true, glow: Px::Ok, ..Pose::flying(Mid) },
+                24..31 => Pose { x: -12 + (k - 24) * 2, glow: Px::Ok, ..Pose::flying(flap(90)) },
+                _ => Pose { glow: Px::Ok, ..Pose::default() },
+            }
+            .draw()
+        }
+        Mood::Dance => {
+            let k = step(180, 8);
+            let (left, right) = if k % 2 == 0 { (Up, Down) } else { (Down, Up) };
+            let x = [1, 1, 2, 3, 3, 3, 2, 1][k as usize];
+            let f = Pose { x, left, right, glow: Px::Ok, ..Pose::default() }.draw();
+            // A note floats by.
+            let y = 4 - (t / 180 % 5) as usize;
+            [(17, y), (18, y), (17, y + 1), (17, y + 2)].into_iter().fold(f, |f, (x, y)| f.dot(x, y, Px::Warn))
+        }
+        Mood::Party => {
+            let f = Pose { glow: Px::Ok, eyes: Eyes::Up, ..Pose::wings(if step(360, 2) == 0 { Up } else { Mid }) }.draw();
+            // Confetti comes down on both sides.
+            (0..10).fold(f, |f, i| {
+                let x = [0, 1, 3, 17, 18, 16, 2, 15, 0, 18][i];
+                let y = (t / 90 + i as u64 * 5) % 11;
+                let p = [Px::Ok, Px::Warn, Px::Err][i % 3];
+                if f.px[(y as usize).min(H - 1)][x] == Px::None { f.dot(x, y as usize, p) } else { f }
+            })
+        }
+        Mood::Hunt => {
+            const PATH: [(usize, usize); 16] =
+                [(0, 1), (1, 0), (2, 1), (3, 0), (5, 0), (7, 0), (9, 0), (12, 0), (14, 0), (15, 1), (17, 0), (18, 1), (17, 2), (18, 3), (17, 1), (16, 0)];
+            let k = (t / 225) as usize;
+            if k < PATH.len() {
+                let (x, y) = PATH[k];
+                let eyes = if x < 6 { Eyes::Left } else if x > 12 { Eyes::Right } else { Eyes::Up };
+                let f = Pose { eyes, ears: if k.is_multiple_of(4) { Ears::Twitch } else { Ears::Up }, ..Pose::default() }.draw();
+                f.dot(x, y, if k % 3 == 2 { Px::Shade } else { Px::Warn })
+            } else if t < 4050 {
+                Pose { x: 4, y: 0, ..Pose::flying(Up) }.draw()
+            } else {
+                // Got it: chews, then looks pleased.
+                Pose { eyes: Eyes::Closed, mouth: step(180, 2) == 0 && t < 4950, ..Pose::default() }.draw()
+            }
+        }
+        Mood::Swing => {
+            let x = [2, 3, 4, 4, 3, 2, 1, 0, 0, 1][step(135, 10) as usize];
+            let eyes = if step(1080, 4) == 3 { Eyes::Closed } else { Eyes::Open };
+            Pose { x, flip: true, eyes, ..Pose::wings(Folded) }.draw()
+        }
+        Mood::Hop => {
+            let k = step(135, 8);
+            let up = k % 2 == 1;
+            let w = if up { Down } else { Folded };
+            Pose { x: [0, 1, 2, 3, 4, 3, 2, 1][k as usize], feet: !up, ..Pose::wings(w) }.draw()
+        }
         Mood::Love => {
             let f = Pose { eyes: Eyes::Closed, ..Pose::wings(Folded) }.draw();
             let y = |shift: u64| 5 - ((t / 180 + shift) % 6) as usize;
             f.heart(16, y(0)).heart(0, y(3))
         }
     }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub struct Pet {
@@ -352,7 +483,15 @@ pub struct Pet {
     frame: Frame,
     /// Set while drawing: a small window has no room.
     pub visible: bool,
+    /// Where Yux was drawn, for the mouse.
+    pub area: ratatui::layout::Rect,
+    /// When to do something for fun while nothing happens.
+    fun_at: Instant,
+    turns: usize,
 }
+
+/// Time between two things done for fun.
+const FUN_EVERY: Duration = Duration::from_secs(19);
 
 impl Pet {
     pub fn new() -> Self {
@@ -364,7 +503,29 @@ impl Pet {
             active: now,
             frame: frame(Mood::Greet, 0),
             visible: false,
+            area: Default::default(),
+            fun_at: now + FUN_EVERY,
+            turns: now_secs() as usize,
         }
+    }
+
+    /// Puts the hat on when it is time for it.
+    pub fn dress(&self) {
+        HAT.store(is_hat_season(now_secs() / 86_400), Ordering::Relaxed);
+    }
+
+    /// The work is done. The longer it took, the bigger the joy.
+    pub fn cheer(&mut self, took: Duration) {
+        self.turns += 1;
+        self.play(match took.as_secs() {
+            0..20 => Mood::Done,
+            20..180 => [Mood::Loop, Mood::Dance, Mood::Done][self.turns % 3],
+            _ => Mood::Party,
+        });
+    }
+
+    pub fn is_at(&self, x: u16, y: u16) -> bool {
+        self.visible && self.area.contains((x, y).into())
     }
 
     /// Starts a mood that ends by itself.
@@ -401,9 +562,16 @@ impl Pet {
             self.active = now;
         }
         self.act = self.act.filter(|(m, at)| now.duration_since(*at) < m.lasts());
+        if base != Mood::Idle || self.act.is_some() || now.duration_since(self.active) >= SLEEPY {
+            self.fun_at = now + FUN_EVERY;
+        } else if now >= self.fun_at {
+            self.turns += 1;
+            self.act = Some(([Mood::Hunt, Mood::Hop, Mood::Swing][self.turns % 3], now));
+        }
         let (mood, since) = match self.act {
             // A question to the user comes first.
-            Some((m, at)) if base != Mood::Ask => (m, Some(at)),
+            // Games end at once when there is something to do.
+            Some((m, at)) if base != Mood::Ask && !(base != Mood::Idle && matches!(m, Mood::Hunt | Mood::Hop | Mood::Swing)) => (m, Some(at)),
             _ if base == Mood::Idle && now.duration_since(self.active) >= SLEEPY => (Mood::Sleep, None),
             _ => (base, None),
         };
@@ -433,9 +601,10 @@ impl Pet {
 }
 
 #[cfg(test)]
-pub const MOODS: [Mood; 14] = [
+pub const MOODS: [Mood; 23] = [
     Mood::Greet, Mood::Idle, Mood::Watch, Mood::Sleep, Mood::Wake, Mood::Think, Mood::Work, Mood::Talk, Mood::Ask, Mood::Done,
-    Mood::Limit, Mood::Fail, Mood::Startle, Mood::Love,
+    Mood::Limit, Mood::Fail, Mood::Startle, Mood::Love, Mood::Read, Mood::Write, Mood::Fetch, Mood::Loop, Mood::Dance, Mood::Party,
+    Mood::Hunt, Mood::Swing, Mood::Hop,
 ];
 
 #[cfg(test)]
@@ -459,6 +628,26 @@ mod tests {
             }
             assert!(seen.len() >= 2, "{m:?} stands still");
         }
+    }
+
+    #[test]
+    fn wears_a_hat_in_season() {
+        // 2026-12-19, 2026-12-20, 2027-01-10, 2027-01-11, 2028-07-01
+        let days = [20_806, 20_807, 20_828, 20_829, 21_366];
+        assert_eq!(days.map(is_hat_season), [false, true, true, false, false]);
+    }
+
+    #[test]
+    fn plays_when_bored() {
+        let mut p = Pet::new();
+        let start = Instant::now();
+        for s in 3..30 {
+            p.update(Mood::Idle, start + Duration::from_secs(s));
+        }
+        assert!(matches!(p.mood(), Mood::Hunt | Mood::Hop | Mood::Swing | Mood::Idle));
+        p.play(Mood::Hunt);
+        p.update(Mood::Think, Instant::now());
+        assert_eq!(p.mood(), Mood::Think);
     }
 
     #[test]

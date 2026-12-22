@@ -12,6 +12,7 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub enum Id {
     Language,
     Theme,
+    Palette,
     Mouse,
     Bell,
     PasteLines,
@@ -38,7 +39,7 @@ pub enum Kind {
 
 /// The menu: sections in order, with their settings.
 pub const SECTIONS: [&[Id]; 3] = [
-    &[Id::Language, Id::Theme, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates],
+    &[Id::Language, Id::Theme, Id::Palette, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates],
     &[Id::Model, Id::Effort, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
 ];
@@ -62,6 +63,7 @@ impl Id {
         match self {
             Self::Language => Kind::Choice(&["en", "ru"]),
             Self::Theme => Kind::Choice(&["mono_dark", "mono_light"]),
+            Self::Palette => Kind::Choice(&["traffic", "neon", "acid", "amber", "classic", "soft"]),
             Self::Mouse | Self::Bell | Self::Updates | Self::Pet => Kind::Choice(ON_OFF),
             Self::PasteLines => Kind::Choice(&["1", "3", "5", "10", "20", "0"]),
             Self::Effort => Kind::Choice(&EFFORTS),
@@ -75,6 +77,7 @@ impl Id {
         match self {
             Self::Language => tr("Language", "Язык"),
             Self::Theme => tr("Theme", "Тема"),
+            Self::Palette => tr("Status colors", "Цвета меток"),
             Self::Mouse => tr("Mouse wheel", "Колесо мыши"),
             Self::Bell => tr("Sound", "Звук"),
             Self::PasteLines => tr("Fold pastes", "Сворачивать вставки"),
@@ -94,6 +97,7 @@ impl Id {
         match self {
             Self::Language => tr("Language of the interface.", "Язык интерфейса."),
             Self::Theme => tr("Colors for a dark or a light terminal.", "Цвета для тёмного или светлого терминала."),
+            Self::Palette => tr("Green, yellow and red for done, limits and errors.", "Зелёный, жёлтый и красный для готового, лимитов и ошибок."),
             Self::Mouse => tr(
                 "The wheel scrolls the chat. Select text with shift held. Off: the terminal handles the mouse.",
                 "Колесо листает чат, текст выделяется с зажатым shift. Выкл: мышью управляет терминал.",
@@ -138,6 +142,7 @@ impl Id {
         match self {
             Self::Language => if c.language.starts_with("ru") { "ru" } else { "en" }.into(),
             Self::Theme => if c.theme.ends_with("light") { "mono_light" } else { "mono_dark" }.into(),
+            Self::Palette => crate::theme::PALETTES.iter().find(|p| p.0 == c.palette).map_or("traffic", |p| p.0).into(),
             Self::Mouse => on_off(c.mouse),
             Self::Bell => on_off(c.notify),
             Self::PasteLines => c.paste_lines.to_string(),
@@ -158,6 +163,7 @@ impl Id {
         match self {
             Self::Language => c.language = value.into(),
             Self::Theme => c.theme = value.into(),
+            Self::Palette => c.palette = value.into(),
             Self::Mouse => c.mouse = value == "on",
             Self::Bell => c.notify = value == "on",
             Self::PasteLines => c.paste_lines = value.parse()?,
@@ -191,6 +197,12 @@ impl Id {
             (Self::Language, _) => "English".into(),
             (Self::Theme, "mono_light") => tr("light", "светлая").into(),
             (Self::Theme, _) => tr("dark", "тёмная").into(),
+            (Self::Palette, "traffic") => tr("traffic light", "светофор").into(),
+            (Self::Palette, "neon") => tr("neon", "неон").into(),
+            (Self::Palette, "acid") => tr("acid", "кислота").into(),
+            (Self::Palette, "amber") => tr("amber", "янтарь").into(),
+            (Self::Palette, "classic") => tr("classic terminal", "классика терминала").into(),
+            (Self::Palette, "soft") => tr("soft", "мягкие").into(),
             (Self::Mouse | Self::Bell | Self::Updates | Self::Pet, "on") => tr("on", "вкл").into(),
             (Self::Mouse | Self::Bell | Self::Updates | Self::Pet, _) => tr("off", "выкл").into(),
             (Self::PasteLines, "0") => tr("never", "никогда").into(),

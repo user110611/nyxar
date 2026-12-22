@@ -3,6 +3,7 @@
 mod app;
 mod attach;
 mod clip;
+mod code;
 mod commands;
 #[cfg(windows)]
 mod console;
@@ -205,6 +206,7 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
     let events = &mut console.events;
     #[cfg(not(windows))]
     let events = &mut crossterm::event::EventStream::new();
+    app.pet.dress();
     let mut tick = tokio::time::interval(Duration::from_millis(90));
     let mut mouse = false;
     let mut dirty = true;
@@ -225,7 +227,7 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
                 ev = events.next() => {
                     match ev {
                         // The pointer moving about changes nothing on screen.
-                        Some(Ok(Event::Mouse(m))) if !matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) => {
+                        Some(Ok(Event::Mouse(m))) if !matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::Down(_)) => {
                             dirty = false;
                         }
                         Some(Ok(e)) => app.on_event(e).await,
@@ -354,6 +356,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
                     eprintln!("\nerror: {e}");
                 }
             }
+            AgentEvent::Waiting { secs, .. } if !json_out => eprintln!("\nrate limit; trying again in {secs}s"),
             AgentEvent::Notice(n) | AgentEvent::Warning(n) if !json_out => eprintln!("\n{n}"),
             _ => {}
         }

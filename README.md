@@ -28,16 +28,18 @@ nyxar читает и правит файлы, запускает команды
 
 ## Возможности
 
-- **Юкс.** Летучая мышь сидит рядом с полем ввода и показывает, чем занят nyxar: думает, работает, ждет разрешения, радуется или устала от лимитов. Если долго не печатать, Юкс засыпает вниз головой. `/yux` гладит, `f2` отключает.
+- **Юкс.** Летучая мышь сидит рядом с полем ввода и показывает, чем занят nyxar: думает, работает, ждет разрешения, радуется или устала от лимитов. По файлам он бегает глазами, правки печатает крыльями, после долгой работы танцует, а от скуки ловит светлячка. Если долго не печатать, засыпает вниз головой. На Новый год надевает колпак. Погладить можно мышью или через `/yux`, отключить в `f2`.
 - **Любая модель.** Claude (официальный SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, локальные Ollama и LM Studio, свой адрес. Модель и провайдер меняются на лету через `/model`.
 - **Ключи в системном хранилище.** `/login` кладет ключ в Windows Credential Manager, macOS Keychain или Secret Service, а не в файл.
-- **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого.
+- **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Команда перед запуском видна целиком, длинную листают `pgup` и `pgdn`. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого.
 - **История и откат.** Сессии хранятся локально в SQLite. Есть `/resume` с поиском, форк, `nyxar -c`. `/rewind` откатывает и файлы, и разговор к любому запросу.
 - **Деньги и контекст на виду.** Токены и стоимость считаются в реальном времени. Есть лимит бюджета, индикатор контекста и автосжатие.
+- **Лимиты пережидает сам.** Когда провайдер просит подождать, nyxar показывает обратный отсчет и повторяет запрос. `esc` прерывает ожидание.
+- **Код читается легко.** В ответах подсвечен синтаксис, в diff выделены слова, которые изменились.
 - **Скриншоты и картинки.** `alt+v` прикладывает картинку из буфера, `alt+s` делает снимок экрана, файл можно перетащить в окно. Большие картинки сами уменьшаются до размера, который примет модель.
 - **Вставка без сюрпризов.** Многострочный текст вставляется целиком и ничего не отправляет сам. Длинный сворачивается в метку, модель получает его полностью.
 - **Цвет показывает состояние.** Зеленый: готово. Красный: ошибка. Желтый: лимит, отказ или контекст почти заполнен. Рядом всегда есть знак `✓` `✗` `⚠`, так что с `NO_COLOR` все тоже понятно.
-- **Настройки под рукой.** `f2` открывает меню: язык, тема, модель, права, бюджет. Каждое изменение сразу сохраняется.
+- **Настройки под рукой.** `f2` открывает меню: язык, тема, шесть палитр меток, модель, права, бюджет. Каждое изменение сразу сохраняется.
 - **Обновление на месте.** Когда выходит новая версия, nyxar показывает это над полем ввода. `/update` скачивает ее, ставит и возвращает вас в тот же разговор.
 - **Удобный ввод.** `@файл` с автодополнением, `!команда` в shell, многострочный ввод с отменой правок, история через `ctrl+r`, очередь сообщений. Сочетания клавиш работают и в русской раскладке.
 - **Расширяемость.** MCP-серверы, свои slash-команды из Markdown, хуки, профили, резервный провайдер.
@@ -130,6 +132,7 @@ model = "claude-opus-5-5"
 effort = "high"
 permission_mode = "ask"        # ask | auto | plan | bypass
 language = "ru"
+palette = "traffic"            # traffic | neon | acid | amber | classic | soft
 budget_usd = 5.0
 allow_commands = ["cargo test", "git status"]
 fallback_provider = "openrouter"
@@ -139,6 +142,9 @@ mouse = true                   # прокрутка колесом
 paste_lines = 5                # вставки длиннее сворачиваются; 0 — никогда
 check_updates = true           # узнавать о новых версиях
 pet = true                     # летучая мышь Юкс рядом с полем ввода
+
+[context_windows]              # размер контекста, если nyxar его не знает
+qwen3 = 32768                  # начало имени модели = токены
 
 [profiles.cheap]
 model = "claude-haiku-5-5"
@@ -168,10 +174,12 @@ nyxar is an agentic coding CLI for any LLM, written in Rust. It reads and edits 
 - Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain.
 - Local SQLite sessions with search, fork and `nyxar -c`. `/rewind` restores both files and conversation.
 - Live token and cost tracking, budget limit, context meter, auto-compact.
+- Waits out rate limits with a countdown and tries again.
+- Syntax colors in code, changed words marked in diffs, six palettes for the state colors.
 - Screenshots and images: `alt+v` attaches the clipboard image, `alt+s` takes a screenshot, or drop a file onto the window.
 - Multi-line pastes arrive whole and send nothing by themselves; long ones fold into a label.
 - Settings menu on `f2`, help on `f1`.
-- Yux the bat sits next to the prompt and acts out what nyxar is doing; `/yux` pets the bat.
+- Yux the bat sits next to the prompt and acts out what nyxar is doing; a click or `/yux` pets the bat.
 - Color marks the state: green for done, red for failed, yellow for limits.
 - `/update` installs a new version and brings you back to the same session.
 - `@file` mentions, `!shell`, undo, input history, message queue.

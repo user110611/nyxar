@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
-    ChatRequest, ChatResponse, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, price_per_mtok,
+    ChatRequest, ChatResponse, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, asked_wait, context_window,
+    is_temporary, price_per_mtok,
     tool_calls_in, tool_result_block, user_text,
 };
 use serde_json::{Value, json};
@@ -49,6 +51,8 @@ pub enum AgentEvent {
     Notice(String),
     /// A limit was hit, or something went on in another way than asked.
     Warning(String),
+    /// A limit that passes: the request goes out again after so many seconds.
+    Waiting { secs: u64, reason: String },
     Error(String),
     /// The turn is over.
     Done,
@@ -61,6 +65,11 @@ pub struct Checkpoint {
     pub prompt: String,
     pub files: Vec<(PathBuf, Option<String>)>,
 }
+
+/// Seconds to wait before each new try, unless the provider asks for another time.
+const RETRY_WAITS: [u64; 6] = [5, 10, 20, 40, 60, 60];
+/// A longer wait is up to the user.
+const LONGEST_WAIT: u64 = 300;
 
 pub struct Agent {
     pub provider: SharedProvider,
@@ -93,10 +102,6 @@ pub fn cost_usd(model: &str, u: &Usage) -> f64 {
         + u.cache_read_tokens as f64 * pin * 0.05
         + u.cache_write_tokens as f64 * pin * 1.25)
         / 1_000_000.0
-}
-
-pub fn context_window(model: &str) -> u64 {
-    if model.starts_with("claude-") { 1_000_000 } else { 128_000 }
 }
 
 /// What the user typed: the first text block. Attached files and shell output
@@ -149,7 +154,7 @@ impl Agent {
         req.messages = msgs;
         req.effort = "low".into();
         let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
-        Ok(stream_once(&self.provider, &req, &quiet).await?.text())
+        Ok(stream_once(&self.provider, &req, &quiet, &Arc::default()).await?.text())
     }
 
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
@@ -181,15 +186,34 @@ impl Agent {
 
     /// Streams one request, forwarding progress, with one retry on the fallback provider.
     async fn call_model(&mut self, req: ChatRequest, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ChatResponse> {
-        match stream_once(&self.provider, &req, tx).await {
-            Ok(r) => Ok(r),
-            Err(e) => {
-                let Some((fp, fm)) = self.fallback.clone() else { return Err(e) };
-                let _ = tx.send(AgentEvent::Warning(format!("{e}. Retrying on {}.", fm)));
-                let mut req = req;
+        let mut waits = RETRY_WAITS.iter();
+        loop {
+            let began = Arc::new(AtomicBool::new(false));
+            let mut error = match stream_once(&self.provider, &req, tx, &began).await {
+                Ok(r) => return Ok(r),
+                Err(e) => e,
+            };
+            if let Some((fp, fm)) = self.fallback.clone() {
+                let _ = tx.send(AgentEvent::Warning(format!("{error}. Retrying on {fm}.")));
+                let mut req = req.clone();
                 req.model = fm;
-                stream_once(&fp, &req, tx).await
+                error = match stream_once(&fp, &req, tx, &began).await {
+                    Ok(r) => return Ok(r),
+                    Err(e) => e,
+                };
             }
+            // Half an answer is on the screen already; it would come twice.
+            let text = format!("{error:#}");
+            if began.load(Ordering::Relaxed) || !is_temporary(&text) {
+                return Err(error);
+            }
+            let Some(wait) = waits.next() else { return Err(error) };
+            let secs = asked_wait(&text).map_or(*wait, |s| s.max(1));
+            if secs > LONGEST_WAIT {
+                return Err(error);
+            }
+            let _ = tx.send(AgentEvent::Waiting { secs, reason: text });
+            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
         }
     }
 
@@ -419,7 +443,7 @@ impl Agent {
                 max_tokens: 32_000,
                 effort: "medium".into(),
             };
-            let reply = stream_once(&self.provider, &req, &quiet).await?;
+            let reply = stream_once(&self.provider, &req, &quiet, &Arc::default()).await?;
             self.record_usage(&reply, tx);
             if !reply.content.is_empty() {
                 messages.push(reply.to_message());
@@ -487,7 +511,7 @@ impl Agent {
         let mut req = self.request(system_prompt(&self.cwd, self.mode.get()), self.tool_specs());
         req.messages.push(user_text(&format!("{COMPACT_PROMPT}\nDo not call any tools.")));
         req.effort = "medium".into();
-        let reply = stream_once(&self.provider, &req, &quiet).await?;
+        let reply = stream_once(&self.provider, &req, &quiet, &Arc::default()).await?;
         self.record_usage(&reply, tx);
         let summary = reply.text();
         if summary.trim().is_empty() {
@@ -538,11 +562,19 @@ impl Agent {
 }
 
 /// Streams one request and forwards its progress as agent events.
-async fn stream_once(provider: &SharedProvider, req: &ChatRequest, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ChatResponse> {
+/// `began` is set once a part of the reply was shown.
+async fn stream_once(
+    provider: &SharedProvider,
+    req: &ChatRequest,
+    tx: &mpsc::UnboundedSender<AgentEvent>,
+    began: &Arc<AtomicBool>,
+) -> Result<ChatResponse> {
     let (stx, mut srx) = mpsc::unbounded_channel::<StreamEvent>();
     let out = tx.clone();
+    let began = began.clone();
     let fwd = tokio::spawn(async move {
         while let Some(e) = srx.recv().await {
+            began.store(true, Ordering::Relaxed);
             let ev = match e {
                 StreamEvent::Text(t) => AgentEvent::Text(t),
                 StreamEvent::Thinking(t) => AgentEvent::Thinking(t),
@@ -630,6 +662,40 @@ mod tests {
         assert!(agent.messages[2]["content"][0]["content"].as_str().unwrap().contains("hi there"));
         assert!(agent.total_cost > 0.0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Refuses the first request.
+    struct Busy(AtomicBool);
+
+    #[async_trait]
+    impl Provider for Busy {
+        fn id(&self) -> &str {
+            "busy"
+        }
+        async fn chat(&self, _req: &ChatRequest, _events: &mpsc::UnboundedSender<StreamEvent>) -> Result<ChatResponse> {
+            anyhow::ensure!(self.0.swap(true, Ordering::Relaxed), "busy returned 429 (retry after 1): slow down");
+            Ok(reply(vec![json!({"type": "text", "text": "Here."})], StopReason::EndTurn))
+        }
+        async fn list_models(&self) -> Result<Vec<nyxar_providers::ModelInfo>> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn waits_out_a_rate_limit() {
+        let mut agent = Agent::new(Arc::new(Busy(AtomicBool::new(false))), "busy", "m", std::env::temp_dir());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        agent.run(user_text("hi"), tx).await;
+        let mut waits = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            match e {
+                AgentEvent::Waiting { secs, .. } => waits.push(secs),
+                AgentEvent::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        assert_eq!(waits, [1]);
+        assert_eq!(agent.messages.len(), 2);
     }
 
     #[tokio::test]

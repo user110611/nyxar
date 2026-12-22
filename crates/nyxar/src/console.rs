@@ -14,7 +14,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{
@@ -110,6 +110,17 @@ fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Resu
                             for _ in 0..k.wRepeatCount.max(1) {
                                 burst.push(event, key.unit, &mut out);
                             }
+                        }
+                        // A press of the left button; moves and releases are left out.
+                        MOUSE_EVENT if r.Event.MouseEvent.dwEventFlags == 0 && r.Event.MouseEvent.dwButtonState & 1 != 0 => {
+                            let m = r.Event.MouseEvent;
+                            burst.end(&mut out);
+                            out.push(Event::Mouse(MouseEvent {
+                                kind: MouseEventKind::Down(MouseButton::Left),
+                                column: m.dwMousePosition.X.max(0) as u16,
+                                row: m.dwMousePosition.Y.max(0) as u16,
+                                modifiers: KeyModifiers::NONE,
+                            }));
                         }
                         MOUSE_EVENT if r.Event.MouseEvent.dwEventFlags == MOUSE_WHEELED => {
                             let m = r.Event.MouseEvent;

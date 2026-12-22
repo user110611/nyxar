@@ -135,18 +135,25 @@ fn yux_svg() -> String {
         (Mood::Idle, "ждет", 5000, 7000),
         (Mood::Watch, "читает с вами", 0, 2610),
         (Mood::Think, "думает", 0, 3600),
-        (Mood::Work, "работает", 0, 2880),
+        (Mood::Read, "ищет в файлах", 0, 3240),
+        (Mood::Write, "правит файл", 0, 3240),
+        (Mood::Work, "выполняет команду", 0, 2880),
         (Mood::Talk, "отвечает", 0, 1440),
         (Mood::Ask, "просит разрешения", 0, 1620),
         (Mood::Done, "готово", 0, 2790),
         (Mood::Limit, "лимит", 0, 3600),
         (Mood::Fail, "ошибка", 0, 3060),
         (Mood::Love, "/yux", 0, 2160),
+        (Mood::Loop, "облет", 0, 2880),
+        (Mood::Dance, "танцует", 0, 3600),
+        (Mood::Party, "праздник", 0, 3960),
+        (Mood::Hunt, "ловит светлячка", 0, 5400),
+        (Mood::Swing, "качается", 0, 2700),
         (Mood::Sleep, "спит", 0, 3600),
     ];
     const PX: usize = 7;
     let (tw, th) = (pet::W * PX + 42, pet::H * PX + 62);
-    let (w, h) = (tw * 4 + 24, th * 3 + 16);
+    let (w, h) = (tw * 4 + 24, th * moods.len().div_ceil(4) + 16);
     let mut s = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="'JetBrains Mono','Cascadia Mono','SF Mono',Menlo,Consolas,monospace" font-size="13" shape-rendering="crispEdges"><rect width="{w}" height="{h}" rx="12" fill="{BG}"/>"#
     );
@@ -405,6 +412,7 @@ async fn screenshots() {
         },
         sel: 0,
         note: None,
+        scroll: 0,
     });
     std::fs::write(out.join("screenshot-permission.svg"), render(&mut app, 104, 30)).unwrap();
 }

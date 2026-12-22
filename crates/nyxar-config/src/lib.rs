@@ -80,6 +80,8 @@ pub struct Config {
     pub permission_mode: String,
     /// mono_dark or mono_light.
     pub theme: String,
+    /// Status colors: traffic, neon, acid, amber, classic or soft.
+    pub palette: String,
     /// Interface language: en or ru.
     pub language: String,
     /// Stop a session once it has cost this much, in US dollars.
@@ -107,6 +109,8 @@ pub struct Config {
     pub profiles: BTreeMap<String, Profile>,
     /// Hooks: shell commands run around tool calls. Keys: pre_tool, post_tool, stop.
     pub hooks: BTreeMap<String, Vec<String>>,
+    /// Context windows in tokens, by the start of the model name.
+    pub context_windows: BTreeMap<String, u64>,
 }
 
 impl Default for Config {
@@ -117,6 +121,7 @@ impl Default for Config {
             effort: "high".into(),
             permission_mode: "ask".into(),
             theme: "mono_dark".into(),
+            palette: "traffic".into(),
             language: "en".into(),
             budget_usd: None,
             allow_commands: Vec::new(),
@@ -132,6 +137,7 @@ impl Default for Config {
             mcp_servers: BTreeMap::new(),
             profiles: BTreeMap::new(),
             hooks: BTreeMap::new(),
+            context_windows: BTreeMap::new(),
         }
     }
 }

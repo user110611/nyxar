@@ -4,6 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use crate::code::Highlighter;
 use crate::theme::Theme;
 
 /// Packs styled words into lines no wider than `width`. The first line starts
@@ -141,6 +142,7 @@ fn inline(line: &str, theme: &Theme, base: Style) -> Vec<(String, Style)> {
 pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static>>, rest: Vec<Span<'static>>) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let mut in_code = false;
+    let mut colors = Highlighter::new("");
     let mut first_prefix = Some(first);
     let mut take_prefix = |rest: &Vec<Span<'static>>| first_prefix.take().unwrap_or_else(|| rest.clone());
     for raw in text.split('\n') {
@@ -148,6 +150,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
         if trimmed.starts_with("```") {
             in_code = !in_code;
             let lang = trimmed.trim_start_matches('`').trim();
+            colors = Highlighter::new(lang);
             if in_code && !lang.is_empty() {
                 let mut p = take_prefix(&rest);
                 p.push(Span::styled(format!("  {lang}"), theme.faint()));
@@ -162,7 +165,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
         if in_code {
             let mut p = take_prefix(&rest);
             p.push(Span::styled("  │ ", theme.faint()));
-            p.push(Span::styled(raw.replace('\t', "    "), theme.s(theme.code)));
+            p.extend(colors.line(&raw.replace('\t', "    "), theme));
             out.push(Line::from(p));
             continue;
         }
