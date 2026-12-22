@@ -7,4 +7,4 @@ pub mod prompt;
 pub mod tools;
 
 pub use agent::{Agent, AgentEvent, Checkpoint, PermissionRequest, context_window, cost_usd, generate_title};
-pub use permissions::{Decision, PermissionMode};
+pub use permissions::{Decision, PermissionMode, SharedMode};

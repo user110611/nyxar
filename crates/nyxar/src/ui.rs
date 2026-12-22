@@ -11,7 +11,8 @@ use nyxar_core::context_window;
 use nyxar_core::diff::DiffKind;
 
 use crate::app::{App, Entry, Overlay, PickKind, display_name};
-use crate::i18n::t;
+use crate::i18n::{plural, t, tr};
+use crate::settings::{self, Kind};
 use crate::text::{ellipsize, markdown, tokens, wrap_plain};
 use crate::theme::{SPINNER, logo};
 
@@ -22,7 +23,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     // Input box height grows with the text, up to 10 rows.
     let inner_w = width.saturating_sub(6).max(10);
-    let (in_lines, cursor) = app.input.layout(inner_w);
+    let (in_lines, cursor) = app.input.view(inner_w);
     let input_h = (in_lines.len().clamp(1, 10) + 2) as u16;
     let suggestions = app.suggestions();
     let sugg_h = suggestions.len().min(8) as u16;
@@ -119,10 +120,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     // ----- input -----
     let border_style = if app.status.mode == nyxar_core::PermissionMode::Plan { th.s(th.dim) } else { th.s(th.border) };
-    let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(border_style);
+    let mut block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(border_style);
+    if app.clip_image {
+        let hint = tr(" ▣ alt+v: attach the image you copied ", " ▣ alt+v: прикрепить скопированную картинку ");
+        block = block.title_bottom(Line::from(Span::styled(hint, th.text())).right_aligned());
+    } else if in_lines.len() > 10 {
+        block = block.title_bottom(Line::from(Span::styled(format!(" {}/{} ", cursor.0 + 1, in_lines.len()), th.dim())).right_aligned());
+    }
     let inner = block.inner(input_area);
     f.render_widget(block, input_area);
-    let scroll_rows = cursor.0.saturating_sub(inner.height as usize - 1);
+    let scroll_rows = cursor.0.saturating_sub((inner.height as usize).saturating_sub(1));
     let mut rows: Vec<Line> = Vec::new();
     if app.input.is_empty() {
         rows.push(Line::from(vec![Span::styled("› ", th.bold()), Span::styled(t("Ask nyxar anything · / commands · @ files · ! shell"), th.faint())]));
@@ -131,7 +138,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let shell = text.starts_with('!');
         for (i, l) in in_lines.iter().enumerate().skip(scroll_rows).take(inner.height as usize) {
             let prefix = if i == 0 { if shell { "! " } else { "› " } } else { "  " };
-            rows.push(Line::from(vec![Span::styled(prefix, th.bold()), Span::styled(l.clone(), th.text())]));
+            let mut spans = vec![Span::styled(prefix, th.bold())];
+            spans.extend(l.segs.iter().map(|s| Span::styled(s.text.clone(), if s.chip { th.selected() } else { th.text() })));
+            rows.push(Line::from(spans));
         }
     }
     f.render_widget(Paragraph::new(rows), inner);
@@ -145,10 +154,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // ----- suggestions -----
     if sugg_h > 0 {
         let sel = app.suggest_sel.min(suggestions.len() - 1);
+        let first = (sel + 1).saturating_sub(sugg_h as usize);
         let lines: Vec<Line> = suggestions
             .iter()
-            .take(8)
             .enumerate()
+            .skip(first)
+            .take(sugg_h as usize)
             .map(|(i, (v, d))| {
                 let style = if i == sel { th.bold() } else { th.dim() };
                 let mark = if i == sel { "  ▸ " } else { "    " };
@@ -172,6 +183,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Overlay::Picker(_) => draw_picker(f, app, area),
         Overlay::Login(_) => draw_login(f, app, area),
         Overlay::Text { .. } => draw_text(f, app, area),
+        Overlay::Settings(_) => draw_settings(f, app, area),
     }
 }
 
@@ -232,18 +244,23 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                 l.push(Span::styled(format!("v{}", env!("CARGO_PKG_VERSION")), th.dim()));
                 l.push(Span::styled(format!("  ·  {}  ·  {}", app.status.model, app.cwd.display()), th.faint()));
                 out.push(Line::from(l));
-                out.push(Line::from(Span::styled("  /help for keys and commands · /login to add a key · /model to switch", th.faint())));
+                out.push(Line::from(Span::styled(tr("  f1 help · f2 settings · /login keys · /model switch model", "  f1 справка · f2 настройки · /login ключи · /model сменить модель"), th.faint())));
                 out.push(Line::raw(""));
             }
-            Entry::User(text) => {
+            Entry::User { text, full } => {
                 out.push(Line::raw(""));
                 let style = th.bold();
+                let text = match full {
+                    Some(f) if app.expand => f,
+                    _ => text,
+                };
+                let text = &text.replace('\t', "    ");
                 let total = text.lines().count();
                 let limit = if app.expand { usize::MAX } else { 8 };
                 if total > limit {
                     let head = text.lines().take(limit).collect::<Vec<_>>().join("\n");
                     out.extend(wrap_plain(&head, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
-                    out.push(Line::from(Span::styled(format!("  … ещё {} строк · ctrl+o", total - limit), th.faint())));
+                    out.push(Line::from(Span::styled(format!("  … {} · ctrl+o", more_lines(total - limit)), th.faint())));
                 } else {
                     out.extend(wrap_plain(text, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
                 }
@@ -291,7 +308,7 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                     for (i, dl) in d.lines.iter().enumerate() {
                         if i >= limit {
                             out.push(Line::from(Span::styled(
-                                format!("       … {} more lines · ctrl+o to expand", d.lines.len() - limit),
+                                format!("       … {} · ctrl+o", more_lines(d.lines.len() - limit)),
                                 th.faint(),
                             )));
                             break;
@@ -316,10 +333,10 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                         let all: Vec<&str> = text.lines().collect();
                         let limit = if app.expand { all.len() } else { 12 };
                         for l in all.iter().take(limit) {
-                            out.push(Line::from(vec![Span::styled("  │ ", th.faint()), Span::styled(ellipsize(l, w - 4), th.dim())]));
+                            out.push(Line::from(vec![Span::styled("  │ ", th.faint()), Span::styled(ellipsize(&l.replace('\t', "    "), w - 4), th.dim())]));
                         }
                         if all.len() > limit {
-                            out.push(Line::from(Span::styled(format!("  … {} more lines", all.len() - limit), th.faint())));
+                            out.push(Line::from(Span::styled(format!("  … {} · ctrl+o", more_lines(all.len() - limit)), th.faint())));
                         }
                     }
                 }
@@ -335,6 +352,12 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
         }
     }
     out
+}
+
+fn more_lines(n: usize) -> String {
+    tr("{n} more {lines}", "ещё {n} {lines}")
+        .replace("{n}", &n.to_string())
+        .replace("{lines}", plural(n, ["line", "lines"], ["строка", "строки", "строк"]))
 }
 
 fn diff_line(app: &App, dl: &nyxar_core::diff::DiffLine, w: usize) -> Line<'static> {
@@ -407,7 +430,7 @@ fn draw_permission(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(vec![Span::styled("│ ", th.faint()), Span::styled(ellipsize(l, iw - 2), th.dim())]));
     }
     if detail_lines.len() > shown {
-        lines.push(Line::from(Span::styled(format!("… {} more lines", detail_lines.len() - shown), th.faint())));
+        lines.push(Line::from(Span::styled(format!("… {}", more_lines(detail_lines.len() - shown)), th.faint())));
     }
     lines.push(Line::raw(""));
     let opts = [t("Allow once"), t("Allow for this session"), t("Deny and tell nyxar what to do instead")];
@@ -546,7 +569,78 @@ fn draw_text(f: &mut Frame, app: &App, area: Rect) {
     let visible: Vec<Line> = lines.into_iter().skip(s).take(h).collect();
     f.render_widget(Paragraph::new(visible), inner);
     let hint = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner };
-    f.render_widget(Paragraph::new(Span::styled("↑↓ scroll · esc close", th.faint())), hint);
+    f.render_widget(Paragraph::new(Span::styled(tr("↑↓ scroll · esc close", "↑↓ листать · esc закрыть"), th.faint())), hint);
+}
+
+fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::Settings(m) = &app.overlay else { return };
+    let th = app.theme;
+    // Settings, a title and a gap per section, then help and the key hints.
+    let rows = settings::all().len() + settings::SECTIONS.len() * 2;
+    let r = centered(area, 88, rows as u16 + 8);
+    f.render_widget(Clear, r);
+    let block = panel(app, tr("Settings", "Настройки"));
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let iw = inner.width as usize;
+
+    let mut lines: Vec<Line> = Vec::new();
+    let mut selected = None;
+    let mut selected_row = 0;
+    let mut n = 0;
+    for (s, ids) in settings::SECTIONS.iter().enumerate() {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(format!(" {}", settings::section_title(s).to_uppercase()), th.faint().add_modifier(Modifier::BOLD))));
+        for id in ids.iter() {
+            let sel = n == m.sel;
+            let label = format!("{:<26}", id.label());
+            let room = iw.saturating_sub(label.width() + 7);
+            let value = match (&m.edit, sel) {
+                // Keep the end of a long value in sight while it is typed.
+                (Some(v), true) => {
+                    let skip = (v.chars().count() + 1).saturating_sub(room);
+                    format!("{}▏", v.chars().skip(skip).collect::<String>())
+                }
+                (_, true) if matches!(id.kind(), Kind::Choice(_)) => format!("‹ {} ›", id.show(&app.cfg)),
+                _ => id.show(&app.cfg),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(if sel { " ▸ " } else { "   " }, th.bold()),
+                Span::styled(label, if sel { th.bold() } else { th.text() }),
+                Span::styled(format!(" {} ", ellipsize(&value, room)), if sel { th.selected() } else { th.dim() }),
+            ]));
+            if sel {
+                selected = Some(*id);
+                selected_row = lines.len();
+            }
+            n += 1;
+        }
+    }
+    let foot_h = 5.min(inner.height);
+    let list = Rect { height: inner.height - foot_h, ..inner };
+    // A short terminal shows the part around the selection.
+    let skip = selected_row.saturating_sub(list.height as usize);
+    f.render_widget(Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>()), list);
+
+    let mut foot = vec![Line::raw("")];
+    match (&m.error, selected) {
+        (Some(e), _) => foot.extend(wrap_plain(&format!("✗ {e}"), th.bold(), iw, vec![Span::raw(" ")], vec![Span::raw(" ")])),
+        (None, Some(id)) => foot.extend(wrap_plain(id.help(), th.dim(), iw, vec![Span::raw(" ")], vec![Span::raw(" ")])),
+        _ => {}
+    }
+    let text_h = (foot_h as usize).saturating_sub(2);
+    foot.truncate(text_h);
+    foot.resize(text_h, Line::raw(""));
+    let path = app.config_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+    foot.push(Line::from(Span::styled(format!(" {}", ellipsize(&path, iw.saturating_sub(2))), th.faint())));
+    let keys = match (&m.edit, selected.map(|id| id.kind())) {
+        (Some(_), _) => tr("enter save · esc cancel", "enter сохранить · esc отменить"),
+        (None, Some(Kind::Text)) => tr("↑↓ select · enter edit · esc close", "↑↓ выбор · enter изменить · esc закрыть"),
+        (None, Some(Kind::Open)) => tr("↑↓ select · enter open · esc close", "↑↓ выбор · enter открыть · esc закрыть"),
+        _ => tr("↑↓ select · ←→ change, saved at once · esc close", "↑↓ выбор · ←→ изменить, сохраняется сразу · esc закрыть"),
+    };
+    foot.push(Line::from(Span::styled(format!(" {keys}"), th.faint())));
+    f.render_widget(Paragraph::new(foot), Rect { y: inner.bottom() - foot_h, height: foot_h, ..inner });
 }
 
 #[cfg(test)]
@@ -575,7 +669,7 @@ mod tests {
         let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
         let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
         app.overlay = Overlay::None;
-        app.entries.push(Entry::User("fix the parser bug".into()));
+        app.entries.push(Entry::User { text: "fix the parser bug".into(), full: None });
         app.entries.push(Entry::Assistant("Found it. The **lexer** drops the last `token`.".into()));
         let d = nyxar_core::diff::diff("a\nb\nc\n", "a\nB\nc\n", 1);
         app.entries.push(Entry::Tool {
@@ -598,5 +692,24 @@ mod tests {
         let screen = dump(&term);
         println!("{screen}");
         assert!(screen.contains("Custom endpoint"));
+
+        app.overlay = Overlay::None;
+        app.paste(&"some line\n".repeat(30)).await;
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(dump(&term).contains("[⇲ paste #1 · 30 lines]"));
+
+        // The menu fits any window, and the selected row stays in sight.
+        let last = settings::all().len() - 1;
+        for (w, h) in [(90, 30), (60, 14), (30, 8), (12, 5)] {
+            for sel in 0..=last {
+                app.overlay = Overlay::Settings(crate::app::SettingsMenu { sel, ..Default::default() });
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                term.draw(|f| draw(f, &mut app)).unwrap();
+                if w >= 60 {
+                    let screen = dump(&term);
+                    assert!(screen.contains(&format!("▸ {}", settings::all()[sel].label())), "{screen}");
+                }
+            }
+        }
     }
 }

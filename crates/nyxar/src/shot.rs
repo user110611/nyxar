@@ -141,8 +141,12 @@ fn demo_app() -> App {
     app
 }
 
+fn user(text: &str) -> Entry {
+    Entry::User { text: text.into(), full: None }
+}
+
 fn chat(app: &mut App) {
-    app.entries.push(Entry::User("the lexer drops the last token when the input has no trailing newline, fix it and add a test".into()));
+    app.entries.push(user("the lexer drops the last token when the input has no trailing newline, fix it and add a test"));
     app.entries.push(Entry::Thinking("The loop condition probably stops one character early. Read the lexer first.".into()));
     app.entries.push(Entry::Tool {
         id: "1".into(),
@@ -197,7 +201,7 @@ fn render(app: &mut App, w: u16, h: u16) -> String {
 async fn demo_running() {
     let Some(out) = std::env::var_os("NYXAR_DEMO_OUT") else { return };
     let mut app = demo_app();
-    app.entries.push(Entry::User("rewrite the stealer stub into a safe mock and add tests".into()));
+    app.entries.push(user("rewrite the stub into a safe mock and add tests"));
     app.entries.push(Entry::Tool {
         id: "1".into(),
         name: "read_file".into(),
@@ -217,7 +221,7 @@ async fn demo_running() {
     app.thinking = true;
     app.input.insert_str("here is the log ");
     let blob = (1..=50).map(|i| format!("[20:57:{i:02}] progress line {i}")).collect::<Vec<_>>().join("\n");
-    app.paste(&blob);
+    app.paste(&blob).await;
     app.input.insert_str("what do you make of it?");
     std::fs::write(PathBuf::from(out), render(&mut app, 104, 30)).unwrap();
 }
@@ -256,10 +260,26 @@ async fn screenshots() {
     ));
     std::fs::write(out.join("screenshot-models.svg"), render(&mut app, 104, 30)).unwrap();
 
-    // 3. A permission prompt while the agent works.
+    // 3. Attachments in the prompt, and the settings.
+    let mut app = demo_app();
+    app.input.insert_str("the button overlaps the menu, see");
+    let image = crate::attach::Image::from_rgba(1280, 720, vec![90; 1280 * 720 * 4]).unwrap();
+    let chip = app.input.chips.add_image(image).unwrap();
+    app.input.insert_chip(chip);
+    app.input.insert_str("and the console log ");
+    app.paste(&"GET /menu 200\n".repeat(48)).await;
+    app.input.insert_str("what is wrong?");
+    std::fs::write(out.join("screenshot-attach.svg"), render(&mut app, 104, 14)).unwrap();
+
+    let mut app = demo_app();
+    app.config_path = Some("~/.config/nyxar/config.toml".into());
+    app.overlay = Overlay::Settings(crate::app::SettingsMenu { sel: 3, ..Default::default() });
+    std::fs::write(out.join("screenshot-settings.svg"), render(&mut app, 104, 30)).unwrap();
+
+    // 4. A permission prompt while the agent works.
     let mut app = demo_app();
     app.status.mode = PermissionMode::Ask;
-    app.entries.push(Entry::User("release 0.2: bump the version, update the changelog, tag it".into()));
+    app.entries.push(user("release 0.2: bump the version, update the changelog, tag it"));
     app.entries.push(Entry::Tool {
         id: "1".into(),
         name: "edit_file".into(),

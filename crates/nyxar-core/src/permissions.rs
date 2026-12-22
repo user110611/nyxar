@@ -1,6 +1,8 @@
 //! Who decides whether a tool call runs.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionMode {
@@ -51,6 +53,31 @@ impl PermissionMode {
             Self::Bypass => Self::Plan,
             Self::Plan => Self::Ask,
         }
+    }
+}
+
+/// The permission mode, shared between the interface and a running agent, so
+/// a switch made in the middle of a turn applies to the next tool call.
+#[derive(Debug, Clone)]
+pub struct SharedMode(Arc<AtomicU8>);
+
+impl SharedMode {
+    const ALL: [PermissionMode; 4] =
+        [PermissionMode::Ask, PermissionMode::AcceptEdits, PermissionMode::Plan, PermissionMode::Bypass];
+
+    pub fn new(mode: PermissionMode) -> Self {
+        let shared = Self(Arc::new(AtomicU8::new(0)));
+        shared.set(mode);
+        shared
+    }
+
+    pub fn get(&self) -> PermissionMode {
+        Self::ALL[self.0.load(Ordering::Relaxed) as usize]
+    }
+
+    pub fn set(&self, mode: PermissionMode) {
+        let i = Self::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+        self.0.store(i as u8, Ordering::Relaxed);
     }
 }
 
@@ -139,6 +166,16 @@ mod tests {
     fn reads_always_pass() {
         let s = SessionRules::default();
         assert!(matches!(decide(PermissionMode::Plan, ToolKind::Read, "read_file", None, &[], &s), Verdict::Allow));
+    }
+
+    #[test]
+    fn a_shared_mode_changes_for_every_holder() {
+        let agent = SharedMode::new(PermissionMode::Ask);
+        let ui = agent.clone();
+        for m in [PermissionMode::AcceptEdits, PermissionMode::Bypass, PermissionMode::Plan, PermissionMode::Ask] {
+            ui.set(m);
+            assert_eq!(agent.get(), m);
+        }
     }
 
     #[test]

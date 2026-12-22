@@ -1,10 +1,16 @@
 //! nyxar: an agentic coding CLI for any LLM.
 
 mod app;
+mod attach;
+mod clip;
 mod commands;
+#[cfg(windows)]
+mod console;
 mod doctor;
 mod i18n;
 mod input;
+mod keys;
+mod settings;
 mod text;
 mod theme;
 mod ui;
@@ -14,7 +20,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, EventStream};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, MouseEventKind,
+};
 use futures::StreamExt;
 use nyxar_config::Config;
 use nyxar_core::{Agent, AgentEvent, Decision, PermissionMode};
@@ -150,6 +158,7 @@ fn open_store() -> Result<Store> {
 async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool, resume: Option<String>, first_run: bool) -> Result<()> {
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiMsg>();
     let mut app = App::new(cfg, store, cwd.clone(), ui_tx);
+    app.config_path = Some(Config::path()?);
     if first_run && matches!(app.overlay, app::Overlay::None) {
         app.open_login();
     }
@@ -173,17 +182,38 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
         );
     }
 
-    let mut events = EventStream::new();
+    #[cfg(windows)]
+    let mut events = console::events();
+    #[cfg(not(windows))]
+    let mut events = crossterm::event::EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(90));
+    let mut mouse = false;
+    let mut dirty = true;
     let result: Result<()> = async {
         loop {
-            terminal.draw(|f| ui::draw(f, &mut app))?;
+            if app.cfg.mouse != mouse {
+                mouse = app.cfg.mouse;
+                let _ = if mouse {
+                    crossterm::execute!(std::io::stdout(), EnableMouseCapture)
+                } else {
+                    crossterm::execute!(std::io::stdout(), DisableMouseCapture)
+                };
+            }
+            if std::mem::replace(&mut dirty, true) {
+                terminal.draw(|f| ui::draw(f, &mut app))?;
+            }
             tokio::select! {
-                ev = events.next() => match ev {
-                    Some(Ok(e)) => app.on_event(e).await,
-                    Some(Err(e)) => return Err(e.into()),
-                    None => break,
-                },
+                ev = events.next() => {
+                    match ev {
+                        // The pointer moving about changes nothing on screen.
+                        Some(Ok(Event::Mouse(m))) if !matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) => {
+                            dirty = false;
+                        }
+                        Some(Ok(e)) => app.on_event(e).await,
+                        Some(Err(e)) => return Err(e.into()),
+                        None => break,
+                    }
+                }
                 Some(msg) = ui_rx.recv() => {
                     app.on_msg(msg);
                     // Drain whatever else arrived, to draw once.
@@ -192,8 +222,10 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
                     }
                 }
                 _ = tick.tick() => {
+                    dirty = app.on_tick();
                     if app.is_running() || matches!(&app.overlay, app::Overlay::Picker(p) if p.loading > 0) {
                         app.tick = app.tick.wrapping_add(1);
+                        dirty = true;
                     }
                 }
             }
@@ -207,6 +239,9 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
 
     if enhanced {
         let _ = crossterm::execute!(std::io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
+    }
+    if mouse {
+        let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     }
     let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
@@ -222,7 +257,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     let provider = make_provider(&cfg, &cfg.provider)?;
     let mut agent = Agent::new(provider, &cfg.provider, &cfg.model, cwd.clone());
     agent.effort = cfg.effort.clone();
-    agent.mode = PermissionMode::parse(&cfg.permission_mode);
+    agent.mode.set(PermissionMode::parse(&cfg.permission_mode));
     agent.allow_commands = cfg.allow_commands.clone();
     agent.hooks = cfg.hooks.clone();
     agent.budget_usd = cfg.budget_usd;

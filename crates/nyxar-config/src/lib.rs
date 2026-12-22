@@ -6,7 +6,7 @@
 //! variables as a fallback.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,11 @@ pub struct Config {
     pub small_model: Option<String>,
     /// Ring the terminal bell when a turn ends or needs approval.
     pub notify: bool,
+    /// Let the mouse wheel scroll the chat. The terminal then selects text
+    /// only with shift held.
+    pub mouse: bool,
+    /// Pastes with more lines than this show as a short label; 0 never folds.
+    pub paste_lines: usize,
     pub providers: BTreeMap<String, ProviderEntry>,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub profiles: BTreeMap<String, Profile>,
@@ -115,6 +120,8 @@ impl Default for Config {
             fallback_model: None,
             small_model: None,
             notify: true,
+            mouse: true,
+            paste_lines: 5,
             providers: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             profiles: BTreeMap::new(),
@@ -156,8 +163,16 @@ pub fn builtin_providers() -> BTreeMap<String, ProviderEntry> {
     m
 }
 
+/// `NYXAR_HOME` keeps the config and sessions in one folder of its own.
+fn home() -> Option<PathBuf> {
+    std::env::var_os("NYXAR_HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
 impl Config {
     pub fn dir() -> Result<PathBuf> {
+        if let Some(h) = home() {
+            return Ok(h);
+        }
         let base = dirs::config_dir().context("no config directory on this system")?;
         Ok(base.join("nyxar"))
     }
@@ -168,8 +183,10 @@ impl Config {
 
     /// Directory for the session database, checkpoints and logs.
     pub fn data_dir() -> Result<PathBuf> {
-        let base = dirs::data_dir().context("no data directory on this system")?;
-        let dir = base.join("nyxar");
+        let dir = match home() {
+            Some(h) => h,
+            None => dirs::data_dir().context("no data directory on this system")?.join("nyxar"),
+        };
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -180,9 +197,12 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
-        let path = Self::path()?;
+        Self::load_from(&Self::path()?)
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self> {
         let mut cfg: Config = if path.exists() {
-            let text = std::fs::read_to_string(&path)
+            let text = std::fs::read_to_string(path)
                 .with_context(|| format!("reading {}", path.display()))?;
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
         } else {
@@ -195,8 +215,13 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
-        let dir = Self::dir()?;
-        std::fs::create_dir_all(&dir)?;
+        self.save_to(&Self::path()?)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         // Built-in presets are not written back unless the user changed them.
         let builtin = builtin_providers();
         let mut copy = self.clone();
@@ -205,7 +230,7 @@ impl Config {
             None => true,
         });
         let text = toml::to_string_pretty(&copy)?;
-        std::fs::write(Self::path()?, text)?;
+        std::fs::write(path, text)?;
         Ok(())
     }
 

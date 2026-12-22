@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::diff::DiffSummary;
-use crate::permissions::{Decision, PermissionMode, SessionRules, ToolKind, Verdict, command_prefix, decide};
+use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, command_prefix, decide};
 use crate::prompt::{COMPACT_PROMPT, SUBAGENT_PROMPT, TITLE_PROMPT, system_prompt};
 use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, touched_path};
 
@@ -66,7 +66,7 @@ pub struct Agent {
     pub model: String,
     pub effort: String,
     pub messages: Vec<Value>,
-    pub mode: PermissionMode,
+    pub mode: SharedMode,
     pub rules: SessionRules,
     pub allow_commands: Vec<String>,
     pub cwd: PathBuf,
@@ -97,10 +97,12 @@ pub fn context_window(model: &str) -> u64 {
     if model.starts_with("claude-") { 1_000_000 } else { 128_000 }
 }
 
-fn text_of(message: &Value) -> String {
+/// What the user typed: the first text block. Attached files and shell output
+/// follow it in blocks of their own.
+fn prompt_of(message: &Value) -> String {
     match &message["content"] {
         Value::String(s) => s.clone(),
-        Value::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        Value::Array(a) => a.iter().find_map(|b| b["text"].as_str()).unwrap_or_default().to_string(),
         _ => String::new(),
     }
 }
@@ -113,7 +115,7 @@ impl Agent {
             model: model.to_string(),
             effort: "high".into(),
             messages: Vec::new(),
-            mode: PermissionMode::Ask,
+            mode: SharedMode::new(PermissionMode::Ask),
             rules: SessionRules::default(),
             allow_commands: Vec::new(),
             cwd,
@@ -133,7 +135,7 @@ impl Agent {
     /// Answers a side question with the conversation as context, without
     /// adding anything to the history.
     pub async fn side_question(&self, question: &str) -> Result<String> {
-        let mut req = self.request(system_prompt(&self.cwd, self.mode), self.tool_specs());
+        let mut req = self.request(system_prompt(&self.cwd, self.mode.get()), self.tool_specs());
         let mut msgs = req.messages.clone();
         if let Some(last) = msgs.last()
             && last["role"] == "assistant"
@@ -241,14 +243,14 @@ impl Agent {
         }
         self.checkpoints.push(Checkpoint {
             message_index: self.messages.len(),
-            prompt: text_of(&user_message),
+            prompt: prompt_of(&user_message),
             files: Vec::new(),
         });
         self.push(user_message, tx);
 
         let tools = self.tool_specs();
         for _ in 0..MAX_STEPS {
-            let system = system_prompt(&self.cwd, self.mode);
+            let system = system_prompt(&self.cwd, self.mode.get());
             let req = self.request(system, tools.clone());
             let reply = self.call_model(req, tx).await?;
             self.record_usage(&reply, tx);
@@ -316,7 +318,7 @@ impl Agent {
             return self.finish(call, tx, &summary, ToolOutput::err(format!("Blocked by a pre_tool hook: {reason}")));
         }
 
-        match decide(self.mode, kind, &call.name, command, &self.allow_commands, &self.rules) {
+        match decide(self.mode.get(), kind, &call.name, command, &self.allow_commands, &self.rules) {
             Verdict::Allow => {}
             Verdict::Deny(why) => return self.finish(call, tx, &summary, ToolOutput::err(why)),
             Verdict::Ask => match self.ask(call, &summary, tx).await {
@@ -480,7 +482,7 @@ impl Agent {
         }
         let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
         self.close_dangling_calls(&quiet);
-        let mut req = self.request(system_prompt(&self.cwd, self.mode), self.tool_specs());
+        let mut req = self.request(system_prompt(&self.cwd, self.mode.get()), self.tool_specs());
         req.messages.push(user_text(&format!("{COMPACT_PROMPT}\nDo not call any tools.")));
         req.effort = "medium".into();
         let reply = stream_once(&self.provider, &req, &quiet).await?;
@@ -528,7 +530,7 @@ impl Agent {
             .iter()
             .enumerate()
             .filter(|(_, m)| m["role"] == "user" && m["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "text")))
-            .map(|(i, m)| Checkpoint { message_index: i, prompt: text_of(m), files: Vec::new() })
+            .map(|(i, m)| Checkpoint { message_index: i, prompt: prompt_of(m), files: Vec::new() })
             .collect();
     }
 }
@@ -641,12 +643,12 @@ mod tests {
             reply(vec![json!({"type": "text", "text": "done"})], StopReason::EndTurn),
         ])));
         let mut agent = Agent::new(provider, "test", "claude-opus-5-5", dir.clone());
-        agent.mode = PermissionMode::Plan;
+        agent.mode.set(PermissionMode::Plan);
         let (tx, _rx) = mpsc::unbounded_channel();
         agent.run(user_text("change it"), tx.clone()).await;
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
 
-        agent.mode = PermissionMode::AcceptEdits;
+        agent.mode.set(PermissionMode::AcceptEdits);
         agent.run(user_text("now really"), tx.clone()).await;
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
         let prompt = agent.rewind(1, &tx).unwrap();

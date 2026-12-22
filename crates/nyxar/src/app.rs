@@ -7,12 +7,11 @@ use std::time::Instant;
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use base64::Engine;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
 use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets, mask_key};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
-use nyxar_core::{Agent, AgentEvent, Decision, PermissionMode, PermissionRequest, generate_title};
+use nyxar_core::{Agent, AgentEvent, Decision, PermissionMode, PermissionRequest, SharedMode, generate_title};
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
     ChatRequest, ChatResponse, ModelInfo, Provider, SharedProvider, StreamEvent, anthropic_models, build_provider, user_text,
@@ -23,14 +22,19 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::task::JoinHandle;
 
+use crate::attach::{self, Content, Image};
+use crate::clip::{self, Clip};
 use crate::commands::{self, Command};
-use crate::i18n::{self, t};
+use crate::i18n::{self, t, tr};
 use crate::input::Input;
+use crate::keys::{is_altgr, latin};
+use crate::settings::{self, EFFORTS, Kind};
 use crate::theme::Theme;
 
 pub enum Entry {
     Banner,
-    User(String),
+    /// A prompt as it was shown, and as sent when attachments made it longer.
+    User { text: String, full: Option<String> },
     Assistant(String),
     Thinking(String),
     Tool { id: String, name: String, summary: String, done: Option<(bool, String)>, diff: Option<DiffSummary> },
@@ -119,6 +123,15 @@ pub enum Overlay {
     Login(LoginForm),
     Permission(PermissionPrompt),
     Text { title: String, body: String, scroll: usize },
+    Settings(SettingsMenu),
+}
+
+#[derive(Default)]
+pub struct SettingsMenu {
+    pub sel: usize,
+    /// The text being typed for the selected setting.
+    pub edit: Option<String>,
+    pub error: Option<String>,
 }
 
 pub enum UiMsg {
@@ -130,6 +143,9 @@ pub enum UiMsg {
     ShellDone { output: String, ok: bool },
     Mcp(Arc<McpHub>),
     Doctor(String),
+    Screenshot(Result<Option<Image>, String>),
+    /// Files and git branch, read again after a turn.
+    Workspace { files: Vec<String>, branch: Option<String> },
 }
 
 /// A provider that only tells the user to connect one.
@@ -179,6 +195,8 @@ pub struct Status {
 
 pub struct App {
     pub cfg: Config,
+    /// Where settings are saved; None keeps them in memory.
+    pub config_path: Option<PathBuf>,
     pub theme: Theme,
     pub store: Store,
     pub cwd: PathBuf,
@@ -209,10 +227,60 @@ pub struct App {
     pub quit: bool,
     pub mcp: Arc<McpHub>,
     pub first_prompt: Option<String>,
-    pub pending_mode: Option<PermissionMode>,
-    /// Large pastes held out of the editor: (placeholder shown, real text).
-    pub pastes: Vec<(String, String)>,
-    pub paste_seq: usize,
+    /// The agent's permission mode, which it reads before every tool call.
+    pub agent_mode: SharedMode,
+    /// The clipboard holds a picture that was not attached yet.
+    pub clip_image: bool,
+    clip_seen: Option<u32>,
+    /// The turn in progress carries images.
+    sent_images: bool,
+}
+
+/// Makes shortcuts work on any layout, and AltGr type its characters.
+fn normalize(mut k: KeyEvent) -> KeyEvent {
+    let shortcut = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    if is_altgr(k.modifiers) {
+        k.modifiers -= shortcut;
+    } else if k.modifiers.intersects(shortcut)
+        && let KeyCode::Char(c) = k.code
+    {
+        k.code = KeyCode::Char(latin(c).to_ascii_lowercase());
+    }
+    k
+}
+
+/// Whether a paste is too long to show in the editor as it is.
+fn is_long(text: &str, max_lines: usize) -> bool {
+    max_lines > 0 && (text.lines().count() > max_lines || text.chars().count() > INLINE_CHARS)
+}
+
+/// Puts a long text behind a label of the editor.
+fn fold_long(input: &mut Input, text: String, max_lines: usize) -> String {
+    if !is_long(&text, max_lines) {
+        return text;
+    }
+    input.chips.add_text(text.clone()).map_or(text, String::from)
+}
+
+fn count_images(messages: &[Value]) -> usize {
+    messages.iter().filter_map(|m| m["content"].as_array()).flatten().filter(|b| b["type"] == "image").count()
+}
+
+/// The contents of the last ``` block in a Markdown text.
+fn last_code_block(text: &str) -> Option<String> {
+    let mut last = None;
+    let mut open: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            match open.take() {
+                Some(lines) => last = Some(lines.join("\n")),
+                None => open = Some(Vec::new()),
+            }
+        } else if let Some(lines) = &mut open {
+            lines.push(line);
+        }
+    }
+    last
 }
 
 fn list_files(cwd: &Path) -> Vec<String> {
@@ -227,20 +295,10 @@ fn list_files(cwd: &Path) -> Vec<String> {
         .collect()
 }
 
-fn image_type(path: &str) -> Option<&'static str> {
-    let p = path.to_lowercase();
-    if p.ends_with(".png") {
-        Some("image/png")
-    } else if p.ends_with(".jpg") || p.ends_with(".jpeg") {
-        Some("image/jpeg")
-    } else if p.ends_with(".gif") {
-        Some("image/gif")
-    } else if p.ends_with(".webp") {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
+/// Longer single-line pastes fold too: they would fill the whole editor.
+const INLINE_CHARS: usize = 1000;
+/// Prompts above this size are not kept for later runs.
+const HISTORY_CHARS: usize = 100_000;
 
 pub fn display_name(tool: &str) -> String {
     match tool {
@@ -274,7 +332,8 @@ impl App {
         };
         let mut agent = Agent::new(provider, &cfg.provider, &cfg.model, cwd.clone());
         agent.effort = cfg.effort.clone();
-        agent.mode = PermissionMode::parse(&cfg.permission_mode);
+        let mode = PermissionMode::parse(&cfg.permission_mode);
+        agent.mode.set(mode);
         agent.allow_commands = cfg.allow_commands.clone();
         agent.hooks = cfg.hooks.clone();
         agent.budget_usd = cfg.budget_usd;
@@ -283,12 +342,15 @@ impl App {
         {
             agent.fallback = Some((p, fm.clone()));
         }
+        let mut input = Input::default();
         let history = store.input_history(500).unwrap_or_default();
+        let history = history.into_iter().map(|h| fold_long(&mut input, h, cfg.paste_lines)).collect();
+        input.load_history(history);
         let status = Status {
             provider: cfg.provider.clone(),
             model: cfg.model.clone(),
             effort: cfg.effort.clone(),
-            mode: agent.mode,
+            mode,
             cost: 0.0,
             context: 0,
             tokens_in: 0,
@@ -300,11 +362,12 @@ impl App {
             files: list_files(&cwd),
             theme,
             store,
+            agent_mode: agent.mode.clone(),
             agent: Arc::new(Mutex::new(agent)),
             session_id: None,
             title: String::new(),
             entries: vec![Entry::Banner],
-            input: Input::with_history(history),
+            input,
             overlay: Overlay::None,
             running: None,
             turn_started: Instant::now(),
@@ -324,9 +387,10 @@ impl App {
             quit: false,
             mcp: Arc::new(McpHub::default()),
             first_prompt: None,
-            pending_mode: None,
-            pastes: Vec::new(),
-            paste_seq: 0,
+            clip_image: false,
+            clip_seen: clip::change_count(),
+            sent_images: false,
+            config_path: None,
             cfg,
             cwd,
         };
@@ -376,10 +440,29 @@ impl App {
         }
     }
 
-    fn save_cfg(&mut self) {
-        if let Err(e) = self.cfg.save() {
-            self.error(format!("Could not save the config: {e}"));
+    /// Saves one change to the config file. Everything else in it stays: the
+    /// config in memory may hold command-line options and a model picked for
+    /// this session only.
+    fn save_setting(&mut self, change: impl Fn(&mut Config)) {
+        let Some(path) = &self.config_path else { return };
+        let saved = Config::load_from(path).and_then(|mut c| {
+            change(&mut c);
+            c.save_to(path)
+        });
+        if let Err(e) = saved {
+            self.error(format!("{}: {e:#}", tr("Could not save the config", "Не удалось сохранить настройки")));
         }
+    }
+
+    /// Called several times a second. Returns true when the screen changed.
+    pub fn on_tick(&mut self) -> bool {
+        let now = clip::change_count();
+        if now != self.clip_seen {
+            self.clip_seen = now;
+            let had = std::mem::replace(&mut self.clip_image, clip::has_image());
+            return had != self.clip_image;
+        }
+        false
     }
 
     // ----- suggestions -------------------------------------------------
@@ -393,7 +476,6 @@ impl App {
         if text.starts_with('/') && !text.contains(' ') && !text.contains('\n') {
             return commands::matching(&self.commands, &text)
                 .into_iter()
-                .take(8)
                 .map(|c| (format!("/{}", c.name), c.description.clone()))
                 .collect();
         }
@@ -402,7 +484,7 @@ impl App {
             let q = q.to_lowercase();
             let mut hits: Vec<&String> = self.files.iter().filter(|f| commands::fuzzy(f, &q)).collect();
             hits.sort_by_key(|f| (!f.to_lowercase().contains(&q), f.len()));
-            return hits.into_iter().take(8).map(|f| (format!("@{f}"), String::new())).collect();
+            return hits.into_iter().take(50).map(|f| (attach::mention(f), String::new())).collect();
         }
         vec![]
     }
@@ -424,18 +506,40 @@ impl App {
 
     pub async fn on_event(&mut self, ev: Event) {
         match ev {
-            Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(normalize(k)).await,
             Event::Paste(s) => {
-                if let Overlay::Login(f) = &mut self.overlay {
-                    f.fields[f.focus].value.push_str(s.trim());
-                } else if let Overlay::Picker(p) = &mut self.overlay {
-                    p.filter.push_str(s.lines().next().unwrap_or(""));
-                    p.sel = 0;
-                } else {
-                    self.paste(&s);
+                let line = s.trim().lines().next().unwrap_or_default();
+                match &mut self.overlay {
+                    Overlay::Login(f) => f.fields[f.focus].value.push_str(line),
+                    Overlay::Picker(p) => {
+                        p.filter.push_str(line);
+                        p.sel = 0;
+                    }
+                    Overlay::Settings(SettingsMenu { edit: Some(v), .. }) => v.push_str(line),
+                    Overlay::Permission(PermissionPrompt { note: Some(n), .. }) => n.push_str(&s.replace('\n', " ")),
+                    // Some terminals send an empty paste for a picture.
+                    _ if s.is_empty() => self.paste_clipboard(true).await,
+                    _ => self.paste(&s).await,
                 }
             }
+            Event::Mouse(m) => match m.kind {
+                MouseEventKind::ScrollUp => self.wheel(-1),
+                MouseEventKind::ScrollDown => self.wheel(1),
+                _ => {}
+            },
             _ => {}
+        }
+    }
+
+    /// Scrolls whatever is on top.
+    fn wheel(&mut self, by: isize) {
+        let step = |v: usize, n: isize| v.saturating_add_signed(by * n);
+        match &mut self.overlay {
+            Overlay::None | Overlay::Permission(_) => self.scroll = self.scroll.saturating_add_signed(-by * 3),
+            Overlay::Text { scroll, .. } => *scroll = step(*scroll, 3),
+            Overlay::Picker(p) => p.sel = step(p.sel, 1).min(p.visible().len().saturating_sub(1)),
+            Overlay::Settings(m) if m.edit.is_none() => m.sel = step(m.sel, 1).min(settings::all().len() - 1),
+            Overlay::Settings(_) | Overlay::Login(_) => {}
         }
     }
 
@@ -465,8 +569,18 @@ impl App {
 
         let suggestions = self.suggestions();
         match k.code {
-            KeyCode::Enter if shift || alt => self.input.insert('\n'),
+            KeyCode::F(1) => self.command("help", "").await,
+            KeyCode::F(2) => self.command("settings", "").await,
+            KeyCode::Char('v') if ctrl => self.paste_clipboard(false).await,
+            KeyCode::Char('v') if alt => self.paste_clipboard(true).await,
+            KeyCode::Char('s') if alt => self.take_screenshot(),
+            KeyCode::Char('c') if alt => self.copy_answer(""),
+            KeyCode::Char('z') if ctrl && shift => self.input.redo(),
+            KeyCode::Char('z') if ctrl => self.input.undo(),
+            KeyCode::Char('y') if ctrl => self.input.redo(),
+            KeyCode::Enter if shift || alt || ctrl => self.input.insert('\n'),
             KeyCode::Char('j') if ctrl => self.input.insert('\n'),
+            KeyCode::Enter if self.input.continue_line() => {}
             KeyCode::Enter => {
                 let text = self.input.text();
                 if !suggestions.is_empty() && !text.starts_with('/') {
@@ -492,8 +606,10 @@ impl App {
                     self.open_rewind();
                 }
             }
-            KeyCode::Up if !suggestions.is_empty() => self.suggest_sel = self.suggest_sel.saturating_sub(1),
-            KeyCode::Down if !suggestions.is_empty() => self.suggest_sel = (self.suggest_sel + 1).min(suggestions.len() - 1),
+            KeyCode::Up if !suggestions.is_empty() => {
+                self.suggest_sel = self.suggest_sel.min(suggestions.len()).checked_sub(1).unwrap_or(suggestions.len() - 1);
+            }
+            KeyCode::Down if !suggestions.is_empty() => self.suggest_sel = (self.suggest_sel + 1) % suggestions.len(),
             KeyCode::Up if shift => self.scroll += 1,
             KeyCode::Down if shift => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Up => {
@@ -544,7 +660,7 @@ impl App {
             }
             KeyCode::Backspace => self.input.backspace(),
             KeyCode::Delete => self.input.delete(),
-            KeyCode::Char(c) if !ctrl => {
+            KeyCode::Char(c) if !ctrl && !alt => {
                 self.input.insert(c);
                 self.suggest_sel = 0;
             }
@@ -559,10 +675,7 @@ impl App {
 
     fn set_mode(&mut self, mode: PermissionMode) {
         self.status.mode = mode;
-        match self.agent.try_lock() {
-            Ok(mut a) => a.mode = mode,
-            Err(_) => self.pending_mode = Some(mode),
-        }
+        self.agent_mode.set(mode);
     }
 
     fn interrupt(&mut self) {
@@ -580,7 +693,14 @@ impl App {
         self.thinking = false;
         self.text_open = false;
         self.streaming_tool = None;
-        self.queue.clear();
+        // Queued prompts go back to the editor instead of getting lost.
+        if !self.queue.is_empty() {
+            let mut waiting: Vec<String> = self.queue.drain(..).collect();
+            if !self.input.is_empty() {
+                waiting.push(self.input.text());
+            }
+            self.input.set(&waiting.join("\n"));
+        }
         self.notice(t("Interrupted"));
     }
 
@@ -592,13 +712,14 @@ impl App {
         self.overlay = match overlay {
             Overlay::None => Overlay::None,
             Overlay::Text { title, body, scroll } => match k.code {
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Overlay::None,
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'й') => Overlay::None,
                 KeyCode::Up => Overlay::Text { title, body, scroll: scroll.saturating_sub(1) },
                 KeyCode::Down => Overlay::Text { title, body, scroll: scroll + 1 },
                 KeyCode::PageUp => Overlay::Text { title, body, scroll: scroll.saturating_sub(10) },
                 KeyCode::PageDown => Overlay::Text { title, body, scroll: scroll + 10 },
                 _ => Overlay::Text { title, body, scroll },
             },
+            Overlay::Settings(m) => return self.on_settings_key(m, k).await,
             Overlay::Permission(mut p) => {
                 if let Some(note) = &mut p.note {
                     match k.code {
@@ -618,7 +739,11 @@ impl App {
                     }
                     Overlay::Permission(p)
                 } else {
-                    let choice = match k.code {
+                    let code = match k.code {
+                        KeyCode::Char(c) => KeyCode::Char(latin(c)),
+                        other => other,
+                    };
+                    let choice = match code {
                         KeyCode::Up => {
                             p.sel = p.sel.saturating_sub(1);
                             None
@@ -714,10 +839,9 @@ impl App {
                         Overlay::Picker(p)
                     }
                     KeyCode::Left | KeyCode::Right if p.kind == PickKind::Model => {
-                        const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-                        let i = LEVELS.iter().position(|l| *l == self.status.effort).unwrap_or(2);
+                        let i = EFFORTS.iter().position(|l| *l == self.status.effort).unwrap_or(2);
                         let j = if k.code == KeyCode::Left { i.saturating_sub(1) } else { (i + 1).min(4) };
-                        self.set_effort(LEVELS[j]);
+                        self.set_effort(EFFORTS[j]);
                         Overlay::Picker(p)
                     }
                     KeyCode::Char('d') if ctrl && p.kind == PickKind::Model => {
@@ -809,15 +933,22 @@ impl App {
                 let idx: usize = it.key.parse().unwrap_or(0);
                 let (tx, _rx) = mpsc::unbounded_channel();
                 let res = match self.agent.try_lock() {
-                    Ok(mut a) => a.rewind(idx, &tx).map(|p| (p, a.messages.clone())),
+                    Ok(mut a) => {
+                        let sent = a.checkpoints.get(idx).and_then(|c| a.messages.get(c.message_index)).cloned();
+                        a.rewind(idx, &tx).map(|_| (sent.unwrap_or_default(), a.messages.clone()))
+                    }
                     Err(_) => Err(anyhow!("wait until the current turn ends")),
                 };
                 match res {
-                    Ok((prompt, messages)) => {
+                    Ok((sent, messages)) => {
                         if let Some(id) = &self.session_id {
                             let _ = self.store.replace_messages(id, &messages);
                         }
                         self.rebuild_entries(&messages);
+                        let mut prompt = attach::restore(&sent, &mut self.input.chips);
+                        if !prompt.contains(attach::is_chip) {
+                            prompt = fold_long(&mut self.input, prompt, self.cfg.paste_lines);
+                        }
                         self.input.set(&prompt);
                         self.notice("Rewound: files and conversation are back to before that prompt.");
                     }
@@ -900,26 +1031,27 @@ impl App {
                 bail!("Enter a base URL starting with http");
             }
             let model = f.fields[3].value.trim().to_string();
-            self.cfg.providers.insert(
-                name.clone(),
-                ProviderEntry {
-                    kind: ProviderKind::OpenAi,
-                    label: f.fields[0].value.trim().to_string(),
-                    base_url: url,
-                    api_key_env: None,
-                    key_optional: true,
-                    models: if model.is_empty() { vec![] } else { vec![model.clone()] },
-                },
-            );
+            let entry = ProviderEntry {
+                kind: ProviderKind::OpenAi,
+                label: f.fields[0].value.trim().to_string(),
+                base_url: url,
+                api_key_env: None,
+                key_optional: true,
+                models: if model.is_empty() { vec![] } else { vec![model.clone()] },
+            };
             let key = f.fields[2].value.trim();
             if !key.is_empty() {
                 Secrets::set(&name, key)?;
             }
-            if !model.is_empty() {
-                self.cfg.provider = name.clone();
-                self.cfg.model = model;
-            }
-            self.save_cfg();
+            let add = |c: &mut Config| {
+                c.providers.insert(name.clone(), entry.clone());
+                if !model.is_empty() {
+                    c.provider = name.clone();
+                    c.model = model.clone();
+                }
+            };
+            add(&mut self.cfg);
+            self.save_setting(add);
             name
         } else {
             let key = f.fields[0].value.trim();
@@ -987,6 +1119,71 @@ impl App {
             .unwrap_or_else(|e| format!("Test failed: {e}"));
             let _ = tx.send(UiMsg::LoginTest(msg));
         });
+    }
+
+    // ----- settings ------------------------------------------------------
+
+    async fn on_settings_key(&mut self, mut m: SettingsMenu, k: KeyEvent) {
+        let ids = settings::all();
+        let id = ids[m.sel.min(ids.len() - 1)];
+        m.error = None;
+        if let Some(text) = &mut m.edit {
+            match k.code {
+                KeyCode::Esc => m.edit = None,
+                KeyCode::Enter => match self.apply_setting(id, text) {
+                    Ok(()) => m.edit = None,
+                    Err(e) => m.error = Some(e.to_string()),
+                },
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+                _ => {}
+            }
+            self.overlay = Overlay::Settings(m);
+            return;
+        }
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q' | 'й') => return,
+            KeyCode::Up | KeyCode::BackTab => m.sel = (m.sel + ids.len() - 1) % ids.len(),
+            KeyCode::Down | KeyCode::Tab => m.sel = (m.sel + 1) % ids.len(),
+            KeyCode::Left | KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') => match id.kind() {
+                Kind::Choice(_) => {
+                    let by = if k.code == KeyCode::Left { -1 } else { 1 };
+                    if let Some(v) = id.step(&self.cfg, by)
+                        && let Err(e) = self.apply_setting(id, v)
+                    {
+                        m.error = Some(e.to_string());
+                    }
+                }
+                Kind::Text => m.edit = Some(id.get(&self.cfg)),
+                Kind::Open if id == settings::Id::Model => return self.open_models(),
+                Kind::Open => return self.open_login(),
+            },
+            _ => {}
+        }
+        self.overlay = Overlay::Settings(m);
+    }
+
+    /// Changes a setting now and in the config file.
+    fn apply_setting(&mut self, id: settings::Id, value: &str) -> Result<()> {
+        id.set(&mut self.cfg, value)?;
+        match id {
+            settings::Id::Language => {
+                i18n::set_language(&self.cfg.language);
+                self.commands = commands::all(&self.cwd);
+            }
+            settings::Id::Theme => self.theme = Theme::by_name(&self.cfg.theme),
+            settings::Id::Mode => self.set_mode(PermissionMode::parse(&self.cfg.permission_mode)),
+            settings::Id::Effort => self.set_effort(value),
+            // A running turn keeps its own copy; the next one gets the new values.
+            _ => {}
+        }
+        self.save_setting(|c| {
+            let _ = id.set(c, value);
+        });
+        Ok(())
     }
 
     // ----- models --------------------------------------------------------
@@ -1071,7 +1268,12 @@ impl App {
             let _ = self.store.set_model(id, &provider_id, model);
         }
         if make_default {
-            self.save_cfg();
+            let effort = self.cfg.effort.clone();
+            self.save_setting(|c| {
+                c.provider = provider_id.clone();
+                c.model = model.to_string();
+                c.effort = effort.clone();
+            });
             self.notice(format!("Default model: {model}"));
         } else {
             self.notice(format!("Model: {model}"));
@@ -1139,6 +1341,7 @@ impl App {
         self.status.cost = meta.cost_usd;
         self.status.tokens_in = meta.input_tokens;
         self.status.tokens_out = meta.output_tokens;
+        self.input.chips.images = self.input.chips.images.max(count_images(&messages));
         self.rebuild_entries(&messages);
         self.notice(format!("Resumed: {}", if meta.title.is_empty() { "untitled session" } else { &meta.title }));
     }
@@ -1155,7 +1358,7 @@ impl App {
                         if text.starts_with("This session continues from") {
                             self.entries.push(Entry::Notice("Earlier conversation was compacted.".into()));
                         } else if !text.starts_with("<file ") && !text.starts_with("<shell") {
-                            self.entries.push(Entry::User(text.to_string()));
+                            self.entries.push(Entry::User { text: text.to_string(), full: None });
                         }
                     }
                     (Some("assistant"), Some("text")) => {
@@ -1202,7 +1405,10 @@ impl App {
             .history()
             .iter()
             .rev()
-            .map(|h| PickItem { key: h.clone(), label: h.replace('\n', " "), detail: String::new(), group: String::new() })
+            .map(|h| {
+                let label = self.input.chips.expand(h).chars().take(300).collect::<String>().replace('\n', " ");
+                PickItem { key: h.clone(), label, detail: String::new(), group: String::new() }
+            })
             .collect();
         self.overlay = Overlay::Picker(Picker::new(PickKind::History, "History", items, "type to search · enter insert · esc close"));
     }
@@ -1256,77 +1462,133 @@ impl App {
 
     // ----- submitting ----------------------------------------------------
 
-    /// Inserts pasted text. A short single line goes straight into the editor;
-    /// anything larger is kept aside and shown as a compact placeholder, so the
-    /// prompt stays readable and editing stays fast.
-    pub fn paste(&mut self, s: &str) {
+    /// Inserts pasted text. A few lines go straight into the editor; anything
+    /// larger is kept aside and shown as a label, so the prompt stays readable.
+    /// Dropped image files are attached, and pasting the same text again right
+    /// after its label puts the text itself into the editor.
+    pub async fn paste(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
-        let lines = s.matches('\n').count() + 1;
-        if lines == 1 && s.chars().count() <= 240 {
-            self.input.insert_str(&s);
+        let text = match s.trim_end_matches('\n') {
+            "" => s.as_str(),
+            t => t,
+        };
+        self.suggest_sel = 0;
+        if let Some(paths) = attach::dropped_images(text) {
+            let read = move || paths.iter().map(|p| Image::from_path(p)).collect::<Vec<_>>();
+            for image in tokio::task::spawn_blocking(read).await.unwrap_or_default() {
+                match image {
+                    Ok(i) => self.attach_image(i),
+                    Err(e) => self.error(format!("{e:#}")),
+                }
+            }
             return;
         }
-        // Forget placeholders the user has since deleted, and reset the
-        // numbering once the editor is empty.
-        let current = self.input.text();
-        self.pastes.retain(|(ph, _)| current.contains(ph.as_str()));
-        if self.pastes.is_empty() {
-            self.paste_seq = 0;
+        let before = self.input.chip_before_cursor().and_then(|c| self.input.chips.get(c));
+        if before.is_some_and(|chip| matches!(&chip.content, Content::Text(t) if t == text)) {
+            self.input.unfold_chip(text);
+        } else if is_long(text, self.cfg.paste_lines) {
+            if !self.input.text().contains(attach::is_chip) {
+                self.input.chips.restart_numbers();
+            }
+            match self.input.chips.add_text(text.to_string()) {
+                Some(c) => self.input.insert_chip(c),
+                None => self.input.insert_str(text),
+            }
+        } else {
+            self.input.insert_str(text);
         }
-        self.paste_seq += 1;
-        let chars = s.chars().count();
-        let size = if chars >= 1000 { format!("{:.1}k симв", chars as f64 / 1000.0) } else { format!("{chars} симв") };
-        let placeholder = format!("[⇲ вставка #{} · {} стр, {}]", self.paste_seq, lines, size);
-        // Keep a space around the token so it stays a separate word.
-        let (_, word) = self.input.current_word();
-        if !word.is_empty() && !self.input.text().ends_with(' ') {
-            self.input.insert(' ');
-        }
-        self.input.insert_str(&placeholder);
-        self.input.insert(' ');
-        self.pastes.push((placeholder, s));
     }
 
-    /// Replaces paste placeholders with their real text.
-    fn expand_pastes(&self, text: &str) -> String {
-        let mut out = text.to_string();
-        for (placeholder, content) in &self.pastes {
-            if out.contains(placeholder.as_str()) {
-                out = out.replace(placeholder.as_str(), content);
-            }
+    fn attach_image(&mut self, image: Image) {
+        self.clip_image = false;
+        if let Some(c) = self.input.chips.add_image(image) {
+            self.input.insert_chip(c);
         }
-        out
+    }
+
+    /// Attaches what the clipboard holds. Terminals do not pass pictures on,
+    /// so nyxar reads them itself.
+    async fn paste_clipboard(&mut self, prefer_image: bool) {
+        match tokio::task::spawn_blocking(move || clip::read(prefer_image)).await {
+            Ok(Ok(Clip::Image(image))) => self.attach_image(image),
+            Ok(Ok(Clip::Files(images, others))) => {
+                images.into_iter().for_each(|i| self.attach_image(i));
+                for path in others {
+                    let path = path.strip_prefix(&self.cwd).unwrap_or(&path).display().to_string();
+                    self.input.insert_str(&format!("{} ", attach::mention(&path)));
+                }
+            }
+            Ok(Ok(Clip::Text(t))) => self.paste(&t).await,
+            Ok(Ok(Clip::Empty)) => self.notice(tr("The clipboard is empty.", "Буфер обмена пуст.")),
+            Ok(Err(e)) => self.error(format!("{e:#}")),
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    fn take_screenshot(&mut self) {
+        self.notice(if cfg!(windows) {
+            tr(
+                "Select a part of the screen. For another window: win+shift+s there, then alt+v here.",
+                "Выделите область экрана. Для другого окна: win+shift+s в нём, затем alt+v здесь.",
+            )
+        } else {
+            tr("Select a part of the screen.", "Выделите область экрана.")
+        });
+        let tx = self.ui_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(UiMsg::Screenshot(clip::screenshot().await.map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    /// Copies the last answer, or the last code block of it.
+    fn copy_answer(&mut self, what: &str) {
+        let answer = self.entries.iter().rev().find_map(|e| match e {
+            Entry::Assistant(text) => Some(text.trim()),
+            _ => None,
+        });
+        let text = match (answer, what) {
+            (Some(a), "code") => last_code_block(a),
+            (a, _) => a.map(String::from),
+        };
+        let Some(text) = text else { return self.error(tr("Nothing to copy yet.", "Копировать пока нечего.")) };
+        match clip::copy(&text) {
+            Ok(()) => self.notice(tr("Copied.", "Скопировано.")),
+            Err(e) => self.error(e.to_string()),
+        }
     }
 
     pub async fn submit(&mut self) {
-        let shown = self.input.submit();
-        let text = self.expand_pastes(&shown);
-        self.pastes.clear();
-        self.paste_seq = 0;
-        let trimmed = text.trim().to_string();
+        let raw = self.input.submit();
         self.suggest_sel = 0;
         self.scroll = 0;
-        if trimmed.is_empty() {
+        let text = self.input.chips.expand(&raw);
+        if text.trim().is_empty() {
             return;
         }
-        // Store the compact form in history, not the expanded blob.
-        let _ = self.store.push_input(&self.cwd.display().to_string(), shown.trim());
-        if let Some(cmd) = trimmed.strip_prefix('/')
-            && !cmd.starts_with('/')
-        {
+        let kept = self.input.chips.history_text(&raw);
+        if !kept.is_empty() && kept.len() <= HISTORY_CHARS {
+            let _ = self.store.push_input(&self.cwd.display().to_string(), &kept);
+        }
+        // Only typed text can be a command: a paste may well start with / or !.
+        let typed = raw.trim();
+        if let Some(cmd) = typed.strip_prefix('/') {
             let (name, args) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
-            self.command(name, args.trim()).await;
-            return;
+            // Something like /usr/bin is a path.
+            if !name.is_empty() && !name.contains(['/', '\\']) {
+                self.command(name, args.trim()).await;
+                return;
+            }
         }
-        if let Some(cmd) = trimmed.strip_prefix('!') {
+        if let Some(cmd) = typed.strip_prefix('!') {
+            let cmd = self.input.chips.expand(cmd);
             self.run_shell(cmd.trim().to_string());
             return;
         }
         if self.is_running() {
-            self.queue.push_back(text);
-            return;
+            self.queue.push_back(raw);
+        } else {
+            self.start_turn(raw);
         }
-        self.start_turn(text);
     }
 
     fn run_shell(&mut self, command: String) {
@@ -1343,38 +1605,23 @@ impl App {
         });
     }
 
-    /// Builds the user message: the prompt, @-mentioned files and shell output.
-    fn build_message(&mut self, text: &str) -> Value {
-        let mut blocks = vec![json!({"type": "text", "text": text})];
-        for word in text.split_whitespace() {
-            let Some(p) = word.strip_prefix('@') else { continue };
-            let p = p.trim_end_matches([',', '.', ';', ':', ')']);
-            let path = self.cwd.join(p);
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(mt) = image_type(p) {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": mt, "data": data}}));
-                }
-            } else if let Ok(content) = std::fs::read_to_string(&path) {
-                let c: String = content.chars().take(200_000).collect();
-                blocks.push(json!({"type": "text", "text": format!("<file path=\"{p}\">\n{c}\n</file>")}));
-            }
+    /// Starts a turn with a prompt, which may hold attachments.
+    pub fn start_turn(&mut self, raw: String) {
+        let chips = &self.input.chips;
+        let (mut message, problems) = attach::message(&self.cwd, &raw, chips);
+        let text = chips.labels(&raw);
+        let full = chips.expand(&raw);
+        if let Some(blocks) = message["content"].as_array_mut() {
+            self.sent_images = blocks.iter().any(|b| b["type"] == "image");
+            blocks.extend(self.shell_context.drain(..).map(|s| json!({"type": "text", "text": s})));
         }
-        for s in self.shell_context.drain(..) {
-            blocks.push(json!({"type": "text", "text": s}));
-        }
-        json!({"role": "user", "content": blocks})
-    }
-
-    pub fn start_turn(&mut self, text: String) {
-        let message = self.build_message(&text);
         if self.first_prompt.is_none() && self.title.is_empty() {
-            self.first_prompt = Some(text.clone());
+            self.first_prompt = Some(full.clone());
         }
-        self.entries.push(Entry::User(text));
+        self.entries.push(Entry::User { full: (full != text).then_some(full), text });
+        for p in problems {
+            self.error(p);
+        }
         self.spawn_turn(move |agent, tx| {
             Box::pin(async move {
                 agent.run(message, tx).await;
@@ -1401,8 +1648,14 @@ impl App {
         self.turn_started = Instant::now();
         self.thinking = true;
         self.text_open = false;
+        let effort = self.status.effort.clone();
+        let allow = self.cfg.allow_commands.clone();
+        let budget = self.cfg.budget_usd;
         self.running = Some(tokio::spawn(async move {
             let mut a = agent.lock().await;
+            a.effort = effort;
+            a.allow_commands = allow;
+            a.budget_usd = budget;
             f(&mut a, atx).await;
         }));
     }
@@ -1476,6 +1729,13 @@ impl App {
                     a.mcp = hub;
                 }
             }
+            UiMsg::Screenshot(Ok(Some(image))) => self.attach_image(image),
+            UiMsg::Screenshot(Ok(None)) => self.notice(tr("No screenshot taken.", "Скриншот не сделан.")),
+            UiMsg::Screenshot(Err(e)) => self.error(e),
+            UiMsg::Workspace { files, branch } => {
+                self.files = files;
+                self.branch = branch;
+            }
             UiMsg::Doctor(text) => {
                 self.overlay = Overlay::Text { title: "Doctor".into(), body: text, scroll: 0 };
             }
@@ -1546,7 +1806,15 @@ impl App {
             }
             AgentEvent::Todos(t) => self.todos = t,
             AgentEvent::Notice(n) => self.notice(n),
-            AgentEvent::Error(e) => self.error(e),
+            AgentEvent::Error(e) => {
+                self.error(e);
+                if self.sent_images {
+                    self.notice(tr(
+                        "If this model cannot see images: /model to switch, or /rewind to take the image back.",
+                        "Если модель не видит картинки: /model сменит модель, /rewind уберёт картинку из разговора.",
+                    ));
+                }
+            }
             AgentEvent::Done => self.turn_done(),
         }
     }
@@ -1575,11 +1843,12 @@ impl App {
         if self.turn_started.elapsed().as_secs() >= 8 {
             self.bell();
         }
-        if let Some(m) = self.pending_mode.take()
-            && let Ok(mut a) = self.agent.try_lock()
-        {
-            a.mode = m;
-        }
+        self.sent_images = false;
+        let (cwd, tx) = (self.cwd.clone(), self.ui_tx.clone());
+        tokio::task::spawn_blocking(move || {
+            let branch = nyxar_core::prompt::git_branch(&cwd);
+            let _ = tx.send(UiMsg::Workspace { files: list_files(&cwd), branch });
+        });
         if let Some(prompt) = self.first_prompt.take()
             && self.title.is_empty()
         {
@@ -1604,10 +1873,16 @@ impl App {
 
     // ----- commands ------------------------------------------------------
 
-    async fn command(&mut self, name: &str, args: &str) {
+    /// Runs a slash command; `raw_args` may hold attachments.
+    async fn command(&mut self, name: &str, raw_args: &str) {
         let busy = self.is_running();
+        let args = &*self.input.chips.expand(raw_args);
         match name {
-            "help" | "?" => self.overlay = Overlay::Text { title: "Help".into(), body: self.help_text(), scroll: 0 },
+            "settings" | "config" => self.overlay = Overlay::Settings(SettingsMenu::default()),
+            "paste" => self.paste_clipboard(true).await,
+            "screenshot" => self.take_screenshot(),
+            "copy" => self.copy_answer(args),
+            "help" | "?" => self.overlay = Overlay::Text { title: tr("Help", "Справка").into(), body: self.help_text(), scroll: 0 },
             "login" => self.open_login(),
             "logout" => {
                 let p = self.status.provider.clone();
@@ -1625,12 +1900,11 @@ impl App {
                 }
             }
             "effort" => {
-                const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-                let level = if LEVELS.contains(&args) {
+                let level = if EFFORTS.contains(&args) {
                     args.to_string()
                 } else {
-                    let i = LEVELS.iter().position(|l| *l == self.status.effort).unwrap_or(2);
-                    LEVELS[(i + 1) % 5].to_string()
+                    let i = EFFORTS.iter().position(|l| *l == self.status.effort).unwrap_or(2);
+                    EFFORTS[(i + 1) % 5].to_string()
                 };
                 self.set_effort(&level);
                 self.notice(format!("Effort: {level}"));
@@ -1803,16 +2077,14 @@ impl App {
                 }
             }
             "theme" => {
-                self.cfg.theme = if self.cfg.theme == "mono_light" { "mono_dark".into() } else { "mono_light".into() };
-                self.theme = Theme::by_name(&self.cfg.theme);
-                self.save_cfg();
+                if let Some(v) = settings::Id::Theme.step(&self.cfg, 1) {
+                    let _ = self.apply_setting(settings::Id::Theme, v);
+                }
             }
             "lang" | "language" => {
                 let l = if args.is_empty() { if i18n::is_russian() { "en" } else { "ru" } } else { args };
-                self.cfg.language = l.to_string();
-                i18n::set_language(l);
-                self.save_cfg();
-                self.notice(format!("Language: {l}"));
+                let _ = self.apply_setting(settings::Id::Language, l);
+                self.notice(format!("{}: {l}", tr("Language", "Язык")));
             }
             "doctor" => {
                 let cfg = self.cfg.clone();
@@ -1823,10 +2095,6 @@ impl App {
                     let _ = tx.send(UiMsg::Doctor(text));
                 });
             }
-            "config" => {
-                let p = Config::path().map(|p| p.display().to_string()).unwrap_or_default();
-                self.notice(format!("Config: {p}"));
-            }
             "clear" | "cls" => {
                 self.entries.retain(|e| matches!(e, Entry::Banner));
                 self.scroll = 0;
@@ -1836,14 +2104,22 @@ impl App {
                 let custom = self.commands.iter().find(|c| c.name == other).and_then(|c| c.template.clone());
                 match custom {
                     Some(tpl) => {
-                        let prompt = commands::expand(&tpl, args);
+                        let prompt = commands::expand(&tpl, raw_args);
                         if busy {
                             self.queue.push_back(prompt);
                         } else {
                             self.start_turn(prompt);
                         }
                     }
-                    None => self.error(format!("Unknown command /{other}. Type /help.")),
+                    None => {
+                        self.error(format!(
+                            "{} /{other}. {} /help",
+                            tr("Unknown command", "Нет такой команды:"),
+                            tr("See", "Список:")
+                        ));
+                        // Keep what was typed.
+                        self.input.set(format!("/{other} {raw_args}").trim_end());
+                    }
                 }
             }
         }
@@ -1901,22 +2177,34 @@ impl App {
     }
 
     fn help_text(&self) -> String {
-        let mut s = String::from(
-            "Keys\n\
-  enter            send (queued while nyxar works)\n\
-  shift+enter      new line (also alt+enter, ctrl+j)\n\
-  shift+tab        cycle mode: ask → auto-edit → auto-accept → plan\n\
-  esc              interrupt · on an empty prompt: rewind\n\
-  ctrl+c           clear prompt · interrupt · twice to quit\n\
-  ctrl+r           search prompt history\n\
-  ctrl+o           expand diffs, output and thinking\n\
-  ctrl+t           task list\n\
-  pgup / pgdn      scroll · end to jump back\n\
-  @path            attach a file or image · tab completes\n\
-  !command         run a shell command; its output goes to the next prompt\n\nCommands\n",
-        );
+        let keys: &[(&str, &str, &str)] = &[
+            ("enter", "send (queued while nyxar works)", "отправить (пока nyxar занят, встаёт в очередь)"),
+            ("shift+enter", "new line (also alt+enter, ctrl+j, \\ then enter)", "новая строка (ещё alt+enter, ctrl+j, \\ и enter)"),
+            ("ctrl+v", "paste; long text folds, paste again to unfold it", "вставить; длинный текст свернётся, повторная вставка развернёт"),
+            ("alt+v", "attach the image from the clipboard", "прикрепить картинку из буфера"),
+            ("alt+s", "take a screenshot and attach it", "сделать скриншот и прикрепить"),
+            ("alt+c", "copy the last answer", "скопировать последний ответ"),
+            ("ctrl+z / ctrl+y", "undo / redo in the prompt", "отменить / вернуть правку в поле ввода"),
+            ("@path", "attach a file or image; tab completes", "прикрепить файл или картинку; tab дополняет"),
+            ("!command", "run in the shell; the output joins the next prompt", "выполнить в shell; вывод уйдёт в следующий запрос"),
+            ("shift+tab", "mode: ask, auto-edit, auto-accept, plan", "режим: ask, auto-edit, auto-accept, plan"),
+            ("esc", "interrupt; on an empty prompt: rewind", "прервать; на пустом вводе: откат"),
+            ("ctrl+c", "clear the prompt, interrupt, twice to quit", "очистить ввод, прервать, дважды: выход"),
+            ("ctrl+r", "search earlier prompts", "поиск по прошлым запросам"),
+            ("ctrl+o", "expand diffs, output, pastes and thinking", "развернуть diff, вывод, вставки и размышления"),
+            ("ctrl+t", "task list", "список задач"),
+            ("wheel, pgup", "scroll; end jumps back", "листать; end вернёт вниз"),
+            ("shift+drag", "select text with the mouse", "выделить текст мышью"),
+            ("f1 / f2", "help / settings", "справка / настройки"),
+        ];
+        let mut s = format!("{}\n", tr("Keys", "Клавиши"));
+        for (key, en, ru) in keys {
+            s.push_str(&format!("  {key:<16} {}\n", tr(en, ru)));
+        }
+        s.push_str(tr("\nDrop an image file onto the window to attach it.\n", "\nФайл картинки можно перетащить в окно терминала.\n"));
+        s.push_str(&format!("\n{}\n", tr("Commands", "Команды")));
         for c in &self.commands {
-            s.push_str(&format!("  /{:<14} {}\n", c.name, c.description));
+            s.push_str(&format!("  /{:<15} {}\n", c.name, c.description));
         }
         s
     }
@@ -1939,35 +2227,179 @@ mod tests {
     fn test_app() -> App {
         let (tx, _rx) = mpsc::unbounded_channel();
         let store = Store::open_in_memory().unwrap();
-        let cfg = Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
+        // The local provider needs no key, so no login menu opens.
+        let cfg = Config { provider: "ollama".into(), providers: nyxar_config::builtin_providers(), ..Default::default() };
         App::new(cfg, store, std::env::temp_dir(), tx)
     }
 
+    fn lines(n: usize) -> String {
+        (1..=n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")
+    }
+
+    async fn press(app: &mut App, code: KeyCode, m: KeyModifiers) {
+        app.on_event(Event::Key(KeyEvent::new(code, m))).await;
+    }
+
+    fn picture() -> Image {
+        Image::from_rgba(2, 2, vec![200; 16]).unwrap()
+    }
+
     #[tokio::test]
-    async fn large_paste_collapses_and_expands() {
+    async fn large_paste_folds_and_expands() {
         let mut app = test_app();
-        app.input.insert_str("look at this ");
-        let blob = (1..=40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-        app.paste(&blob);
-        let shown = app.input.text();
-        // The editor holds a short placeholder, not the whole blob.
-        assert!(shown.contains("вставка #1"));
-        assert!(shown.contains("40 стр"));
-        assert!(!shown.contains("line 20"));
-        assert!(shown.chars().count() < 80);
-        // The real text comes back on expansion.
-        let full = app.expand_pastes(&shown);
-        assert!(full.contains("line 1"));
-        assert!(full.contains("line 40"));
-        assert!(full.starts_with("look at this"));
+        app.input.insert_str("look at this");
+        app.paste(&(lines(40) + "\r\n")).await;
+        let raw = app.input.text();
+        let shown = app.input.chips.labels(&raw);
+        assert_eq!(shown, "look at this [⇲ paste #1 · 40 lines] ");
+        assert_eq!(app.input.chips.expand(&raw), format!("look at this {} ", lines(40)));
+        // The same paste again puts the text itself into the editor.
+        app.paste(&lines(40)).await;
+        assert_eq!(app.input.text(), format!("look at this {}", lines(40)));
     }
 
     #[tokio::test]
     async fn short_paste_stays_inline() {
         let mut app = test_app();
-        app.paste("just a short note");
-        assert_eq!(app.input.text(), "just a short note");
-        assert!(app.pastes.is_empty());
+        app.paste("one\r\n\ttwo\r\n").await;
+        assert_eq!(app.input.text(), "one\n    two");
+        app.input.clear();
+        app.cfg.paste_lines = 0;
+        app.paste(&lines(40)).await;
+        assert_eq!(app.input.text(), lines(40));
+    }
+
+    #[tokio::test]
+    async fn sent_prompts_keep_their_attachments() {
+        let mut app = test_app();
+        app.input.insert_str("why?");
+        app.attach_image(picture());
+        app.paste(&lines(9)).await;
+        app.submit().await;
+        let Some(Entry::User { text, full: Some(full) }) = app.entries.iter().find(|e| matches!(e, Entry::User { .. })) else {
+            panic!("no prompt in the chat")
+        };
+        assert!(text.contains("2×2") && text.contains("9 lines"), "{text}");
+        assert!(full.starts_with("why? [Image #1] line 1\nline 2"), "{full}");
+        assert!(app.sent_images && app.is_running());
+
+        // Queued prompts come back when the turn is interrupted.
+        app.input.insert_str("next");
+        app.submit().await;
+        assert_eq!(app.queue.len(), 1);
+        app.interrupt();
+        assert_eq!(app.input.text(), "next");
+
+        // The arrow brings the first prompt back complete.
+        app.input.clear();
+        press(&mut app, KeyCode::Up, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Up, KeyModifiers::NONE).await;
+        assert_eq!(app.input.chips.expand(&app.input.text()).trim(), full_of(&app));
+        assert_eq!(app.store.input_history(10).unwrap()[0], format!("why?  {}", lines(9)));
+    }
+
+    fn full_of(app: &App) -> String {
+        app.entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::User { full: Some(f), .. } => Some(f.trim().to_string()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_paste_never_runs_as_a_command() {
+        let mut app = test_app();
+        app.paste(&format!("!rm -rf x\n{}", lines(9))).await;
+        app.submit().await;
+        assert!(!app.entries.iter().any(|e| matches!(e, Entry::Shell { .. })));
+        app.interrupt();
+        app.input.set("/usr/bin/env is missing");
+        app.submit().await;
+        assert!(app.is_running());
+        app.interrupt();
+        app.input.set("/setings now");
+        app.submit().await;
+        assert_eq!(app.input.text(), "/setings now");
+    }
+
+    #[tokio::test]
+    async fn shortcuts_work_on_a_russian_layout() {
+        let mut app = test_app();
+        app.input.insert_str("one two");
+        press(&mut app, KeyCode::Char('ц'), KeyModifiers::CONTROL).await;
+        assert_eq!(app.input.text(), "one ");
+        press(&mut app, KeyCode::Char('я'), KeyModifiers::CONTROL).await;
+        assert_eq!(app.input.text(), "one two");
+        // AltGr types.
+        press(&mut app, KeyCode::Char('@'), KeyModifiers::CONTROL | KeyModifiers::ALT).await;
+        assert_eq!(app.input.text(), "one two@");
+        press(&mut app, KeyCode::Char('с'), KeyModifiers::CONTROL).await;
+        assert!(app.input.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settings_apply_and_save_only_what_changed() {
+        let dir = std::env::temp_dir().join(format!("nyxar-settings-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "model = \"saved-model\"\n").unwrap();
+        let mut app = test_app();
+        app.config_path = Some(path.clone());
+        app.cfg.model = "only-this-session".into();
+
+        press(&mut app, KeyCode::F(2), KeyModifiers::NONE).await;
+        let budget = settings::all().iter().position(|i| *i == settings::Id::Budget).unwrap();
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Right, KeyModifiers::NONE).await;
+        for _ in 1..budget {
+            press(&mut app, KeyCode::Down, KeyModifiers::NONE).await;
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        for c in "x5".chars() {
+            press(&mut app, KeyCode::Char(c), KeyModifiers::NONE).await;
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert!(matches!(&app.overlay, Overlay::Settings(m) if m.error.is_some()));
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Char('5'), KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        assert!(matches!(app.overlay, Overlay::None));
+
+        let saved = Config::load_from(&path).unwrap();
+        assert_eq!(saved.theme, "mono_light");
+        assert_eq!(saved.budget_usd, Some(5.0));
+        assert_eq!(saved.model, "saved-model");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn rewinding_brings_the_image_back() {
+        let mut app = test_app();
+        app.input.insert_str("what is on");
+        app.attach_image(picture());
+        let raw = app.input.text();
+        let (message, _) = attach::message(&app.cwd, &raw, &app.input.chips);
+        app.input.clear();
+        {
+            let mut a = app.agent.lock().await;
+            a.messages = vec![message];
+            a.rebuild_checkpoints();
+        }
+        app.open_rewind();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        let text = app.input.text();
+        assert!(text.contains(attach::is_chip));
+        assert_eq!(app.input.chips.expand(&text), "what is on [Image #2] ");
+    }
+
+    #[test]
+    fn finds_the_last_code_block() {
+        assert_eq!(last_code_block("a\n```rs\none\n```\nb\n```\ntwo\n  three\n```\nc").as_deref(), Some("two\n  three"));
+        assert_eq!(last_code_block("no code"), None);
     }
 
     #[test]

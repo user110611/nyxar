@@ -13,6 +13,24 @@ pub fn is_russian() -> bool {
 }
 
 /// Picks the string for the current language.
+pub fn tr<'a>(en: &'a str, ru: &'a str) -> &'a str {
+    if is_russian() { ru } else { en }
+}
+
+/// Picks the noun form for a count: `[line, lines]` or `[строка, строки, строк]`.
+pub fn plural(n: usize, en: [&'static str; 2], ru: [&'static str; 3]) -> &'static str {
+    if !is_russian() {
+        return if n == 1 { en[0] } else { en[1] };
+    }
+    match (n % 10, n % 100) {
+        (_, 11..=14) => ru[2],
+        (1, _) => ru[0],
+        (2..=4, _) => ru[1],
+        _ => ru[2],
+    }
+}
+
+/// Looks up the translation of a known English string.
 pub fn t(en: &'static str) -> &'static str {
     if !is_russian() {
         return en;

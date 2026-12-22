@@ -29,13 +29,24 @@ nyxar читает и правит файлы, запускает команды
 - **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого.
 - **История и откат.** Сессии хранятся локально в SQLite. Есть `/resume` с поиском, форк, `nyxar -c`. `/rewind` откатывает и файлы, и разговор к любому запросу.
 - **Деньги и контекст на виду.** Токены и стоимость считаются в реальном времени. Есть лимит бюджета, индикатор контекста и автосжатие.
-- **Удобный ввод.** `@файл` с автодополнением, картинки, `!команда` в shell, многострочный ввод, история через `ctrl+r`, очередь сообщений.
+- **Скриншоты и картинки.** `alt+v` прикладывает картинку из буфера, `alt+s` делает снимок экрана, файл можно перетащить в окно. Большие картинки сами уменьшаются до размера, который примет модель.
+- **Вставка без сюрпризов.** Многострочный текст вставляется целиком и ничего не отправляет сам. Длинный сворачивается в метку, модель получает его полностью.
+- **Настройки под рукой.** `f2` открывает меню: язык, тема, модель, права, бюджет. Каждое изменение сразу сохраняется.
+- **Удобный ввод.** `@файл` с автодополнением, `!команда` в shell, многострочный ввод с отменой правок, история через `ctrl+r`, очередь сообщений. Сочетания клавиш работают и в русской раскладке.
 - **Расширяемость.** MCP-серверы, свои slash-команды из Markdown, хуки, профили, резервный провайдер.
 - **Для скриптов и CI.** `nyxar -p "..." --json`.
 
 <p align="center">
   <img src="assets/screenshot-models.svg" alt="Выбор модели" width="49%">
   <img src="assets/screenshot-permission.svg" alt="Запрос разрешения" width="49%">
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-attach.svg" alt="Скриншот и длинная вставка в поле ввода" width="820">
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-settings.svg" alt="Меню настроек" width="620">
 </p>
 
 ## Установка
@@ -78,24 +89,33 @@ nyxar update                            # обновиться до послед
 | Клавиша | Действие |
 |---|---|
 | `enter` | отправить; пока nyxar работает, сообщение встает в очередь |
-| `shift+enter`, `alt+enter`, `ctrl+j` | новая строка |
-| `shift+tab` | режим: ask → auto-edit → plan |
+| `shift+enter`, `alt+enter`, `ctrl+j`, `\` и `enter` | новая строка |
+| `ctrl+v` | вставить; длинный текст свернется, повторная вставка развернет его |
+| `alt+v` | приложить картинку из буфера обмена |
+| `alt+s` | сделать скриншот и приложить |
+| `alt+c` | скопировать последний ответ |
+| `ctrl+z`, `ctrl+y` | отменить и вернуть правку в поле ввода |
+| `shift+tab` | режим: ask → auto-edit → auto-accept → plan |
 | `esc` | прервать; на пустом вводе — откат (`/rewind`) |
 | `ctrl+r` | поиск по истории ввода |
-| `ctrl+o` | развернуть diff, вывод и размышления |
+| `ctrl+o` | развернуть diff, вывод, вставки и размышления |
 | `ctrl+t` | список задач |
 | `@путь` | приложить файл или картинку |
 | `!команда` | выполнить в shell; вывод уйдет в следующий запрос |
+| колесо, `pgup`, `pgdn` | листать разговор |
+| `f1`, `f2` | справка и настройки |
+
+Колесо мыши занято прокруткой, поэтому текст выделяется с зажатым `shift`. Вернуть обычное выделение можно в настройках: `f2`, «Колесо мыши».
 
 ## Команды
 
-`/login` `/model` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/config` `/clear` `/quit`
+`/login` `/model` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/clear` `/quit`
 
 Свои команды пишутся как Markdown-файлы в `.nyxar/commands/имя.md` (в проекте) или в папке конфига `commands/`. `$ARGUMENTS` заменяется текстом после команды.
 
 ## Конфигурация
 
-`nyxar config` показывает путь к файлу. Пример:
+Основное меняется в меню `f2`. Остальное — в файле, путь к нему показывает `nyxar config`. Пример:
 
 ```toml
 provider = "anthropic"
@@ -108,6 +128,8 @@ allow_commands = ["cargo test", "git status"]
 fallback_provider = "openrouter"
 fallback_model = "anthropic/claude-sonnet-5-5"
 small_model = "claude-haiku-5-5"   # для названий сессий
+mouse = true                   # прокрутка колесом
+paste_lines = 5                # вставки длиннее сворачиваются; 0 — никогда
 
 [profiles.cheap]
 model = "claude-haiku-5-5"
@@ -122,6 +144,8 @@ env = { GITHUB_TOKEN = "..." }
 post_tool = ["cargo fmt"]
 ```
 
+Переменная `NYXAR_HOME` задает папку, где лежат и конфиг, и сессии.
+
 Инструкции для проекта nyxar берет из `NYXAR.md` или `AGENTS.md` (на пути от корня репозитория до текущей папки) и из глобального `NYXAR.md` в папке конфига.
 
 ## English
@@ -133,7 +157,10 @@ nyxar is an agentic coding CLI for any LLM, written in Rust. It reads and edits 
 - Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain.
 - Local SQLite sessions with search, fork and `nyxar -c`. `/rewind` restores both files and conversation.
 - Live token and cost tracking, budget limit, context meter, auto-compact.
-- `@file` mentions, images, `!shell`, input history, message queue.
+- Screenshots and images: `alt+v` attaches the clipboard image, `alt+s` takes a screenshot, or drop a file onto the window.
+- Multi-line pastes arrive whole and send nothing by themselves; long ones fold into a label.
+- Settings menu on `f2`, help on `f1`.
+- `@file` mentions, `!shell`, undo, input history, message queue.
 - MCP servers, custom Markdown slash commands, hooks, profiles, fallback provider. Headless mode: `nyxar -p "..." --json`.
 
 Install on Windows: `irm https://raw.githubusercontent.com/user110611/nyxar/main/install.ps1 | iex`. On macOS or Linux: `curl -fsSL https://raw.githubusercontent.com/user110611/nyxar/main/install.sh | sh`. From source: `cargo install --git https://github.com/user110611/nyxar nyxar --locked`.

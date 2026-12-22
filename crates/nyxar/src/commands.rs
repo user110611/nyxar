@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use crate::i18n::tr;
+
 pub struct Command {
     pub name: String,
     pub description: String,
@@ -9,38 +11,42 @@ pub struct Command {
     pub template: Option<String>,
 }
 
-const BUILTIN: &[(&str, &str)] = &[
-    ("help", "Keys and commands"),
-    ("login", "Connect a provider and its API key"),
-    ("logout", "Remove the active provider's key"),
-    ("model", "Switch model and effort"),
-    ("effort", "Set reasoning effort: low, medium, high, xhigh, max"),
-    ("mode", "Permission mode: ask, auto, plan, bypass"),
-    ("plan", "Toggle plan mode (read only)"),
-    ("resume", "Open a past session"),
-    ("new", "Start a new session"),
-    ("fork", "Copy this session and continue in the copy"),
-    ("rewind", "Undo files and conversation to an earlier prompt"),
-    ("compact", "Summarize the conversation to free context"),
-    ("btw", "Ask a side question without adding it to the context"),
-    ("compare", "Ask the same question to two models"),
-    ("cost", "Tokens and cost of this session"),
-    ("usage", "Usage by day and model"),
-    ("todos", "Show the task list"),
-    ("diff", "Show uncommitted git changes"),
-    ("commit", "Commit changes with a written message"),
-    ("init", "Write a NYXAR.md for this project"),
-    ("title", "Rename this session"),
-    ("export", "Save this session as Markdown"),
-    ("mcp", "MCP servers and their tools"),
-    ("permissions", "Allowed tools and commands"),
-    ("profile", "Switch to a named profile"),
-    ("theme", "Switch between dark and light"),
-    ("lang", "Interface language: en, ru"),
-    ("doctor", "Check keys, network and MCP"),
-    ("config", "Show the config file path"),
-    ("clear", "Clear the screen"),
-    ("quit", "Exit nyxar"),
+/// Name, English and Russian description.
+const BUILTIN: &[(&str, &str, &str)] = &[
+    ("help", "Keys and commands", "Клавиши и команды"),
+    ("settings", "Language, theme, mouse, model, permissions", "Язык, тема, мышь, модель, права"),
+    ("paste", "Attach an image or text from the clipboard", "Прикрепить картинку или текст из буфера"),
+    ("screenshot", "Select a part of the screen and attach it", "Выделить область экрана и прикрепить"),
+    ("copy", "Copy the last answer; /copy code: only its last code block", "Скопировать ответ; /copy code: только последний блок кода"),
+    ("login", "Connect a provider and its API key", "Подключить провайдера и ключ"),
+    ("logout", "Remove the active provider's key", "Удалить ключ активного провайдера"),
+    ("model", "Switch model and effort", "Сменить модель и размышление"),
+    ("effort", "Set reasoning effort: low, medium, high, xhigh, max", "Размышление: low, medium, high, xhigh, max"),
+    ("mode", "Permission mode: ask, auto, plan, bypass", "Режим прав: ask, auto, plan, bypass"),
+    ("plan", "Toggle plan mode (read only)", "Режим плана (только чтение)"),
+    ("resume", "Open a past session", "Открыть прошлую сессию"),
+    ("new", "Start a new session", "Начать новую сессию"),
+    ("fork", "Copy this session and continue in the copy", "Скопировать сессию и продолжить в копии"),
+    ("rewind", "Undo files and conversation to an earlier prompt", "Откатить файлы и разговор к прошлому запросу"),
+    ("compact", "Summarize the conversation to free context", "Сжать разговор, чтобы освободить контекст"),
+    ("btw", "Ask a side question without adding it to the context", "Побочный вопрос, который не попадёт в контекст"),
+    ("compare", "Ask the same question to two models", "Задать один вопрос двум моделям"),
+    ("cost", "Tokens and cost of this session", "Токены и стоимость сессии"),
+    ("usage", "Usage by day and model", "Расход по дням и моделям"),
+    ("todos", "Show the task list", "Список задач"),
+    ("diff", "Show uncommitted git changes", "Незакоммиченные изменения git"),
+    ("commit", "Commit changes with a written message", "Закоммитить изменения с описанием"),
+    ("init", "Write a NYXAR.md for this project", "Написать NYXAR.md для проекта"),
+    ("title", "Rename this session", "Переименовать сессию"),
+    ("export", "Save this session as Markdown", "Сохранить сессию в Markdown"),
+    ("mcp", "MCP servers and their tools", "MCP-серверы и их инструменты"),
+    ("permissions", "Allowed tools and commands", "Разрешённые инструменты и команды"),
+    ("profile", "Switch to a named profile", "Переключить профиль"),
+    ("theme", "Switch between dark and light", "Тёмная или светлая тема"),
+    ("lang", "Interface language: en, ru", "Язык интерфейса: en, ru"),
+    ("doctor", "Check keys, network and MCP", "Проверить ключи, сеть и MCP"),
+    ("clear", "Clear the screen", "Очистить экран"),
+    ("quit", "Exit nyxar", "Выйти из nyxar"),
 ];
 
 /// Built-in commands plus Markdown files from `.nyxar/commands` in the
@@ -48,7 +54,7 @@ const BUILTIN: &[(&str, &str)] = &[
 pub fn all(cwd: &Path) -> Vec<Command> {
     let mut out: Vec<Command> = BUILTIN
         .iter()
-        .map(|(n, d)| Command { name: (*n).into(), description: (*d).into(), template: None })
+        .map(|(n, en, ru)| Command { name: (*n).into(), description: tr(en, ru).into(), template: None })
         .collect();
     let mut dirs = vec![cwd.join(".nyxar").join("commands")];
     if let Ok(d) = nyxar_config::Config::dir() {

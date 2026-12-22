@@ -162,7 +162,7 @@ pub fn markdown(text: &str, theme: &Theme, width: usize, first: Vec<Span<'static
         if in_code {
             let mut p = take_prefix(&rest);
             p.push(Span::styled("  │ ", theme.faint()));
-            p.push(Span::styled(raw.to_string(), theme.s(theme.code)));
+            p.push(Span::styled(raw.replace('\t', "    "), theme.s(theme.code)));
             out.push(Line::from(p));
             continue;
         }
