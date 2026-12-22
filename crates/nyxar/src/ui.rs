@@ -74,11 +74,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                 .take(8)
                 .map(|td| {
                     let (mark, style) = match td.status.as_str() {
-                        "completed" => ("■", th.faint().add_modifier(Modifier::CROSSED_OUT)),
+                        "completed" => ("✓", th.faint().add_modifier(Modifier::CROSSED_OUT)),
                         "in_progress" => ("▶", th.bold()),
                         _ => ("□", th.dim()),
                     };
-                    Line::from(vec![Span::styled(format!("  {mark} "), th.dim()), Span::styled(td.content.clone(), style)])
+                    let sign = th.marked(mark).unwrap_or(style);
+                    Line::from(vec![Span::styled(format!("  {mark} "), sign), Span::styled(td.content.clone(), style)])
                 })
                 .collect();
             f.render_widget(Paragraph::new(lines), todo_area);
@@ -93,7 +94,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let line = Line::from(vec![
                 Span::styled("  ▶ ", th.bold()),
                 Span::styled(ellipsize(&label, (chat_area.width as usize).saturating_sub(16)), th.text()),
-                Span::styled(format!("  {done}/{total} · ctrl+t"), th.faint()),
+                Span::styled(format!("  {done}/{total}"), if done > 0 { th.ok() } else { th.faint() }),
+                Span::styled(" · ctrl+t", th.faint()),
             ]);
             f.render_widget(Paragraph::new(line), todo_area);
         }
@@ -135,7 +137,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Update::Installed(v) => format!(" ↑ nyxar {v} · /update {} ", tr("restarts", "перезапустит")),
     };
     if !update.is_empty() {
-        block = block.title_top(Line::from(Span::styled(update, th.text())).right_aligned());
+        let style = if matches!(app.update, Update::Loading(..)) { th.text() } else { th.ok() };
+        block = block.title_top(Line::from(Span::styled(update, style)).right_aligned());
     }
     let inner = block.inner(input_area);
     f.render_widget(block, input_area);
@@ -220,12 +223,20 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
         m => Some(m.label()),
     };
     if let Some(m) = mode {
-        right.push(Span::styled(format!("{m}  "), th.selected()));
+        // Nothing asks before it runs in this mode, so it stands out.
+        let style = match s.mode {
+            nyxar_core::PermissionMode::Bypass if !th.plain => th.selected().bg(th.warn),
+            _ => th.selected(),
+        };
+        right.push(Span::styled(format!(" {m} "), style));
         right.push(Span::raw(" "));
     }
-    right.extend(th.bar(frac, 8));
-    right.push(Span::styled(format!(" {}", tokens(s.context)), th.dim()));
-    right.push(Span::styled(format!("  ${:.2} ", s.cost), th.text()));
+    // The conversation is compacted at 85%.
+    let full = th.limit(frac, 0.7, 0.85);
+    right.extend(th.bar(frac, 8, full));
+    right.push(Span::styled(format!(" {}", tokens(s.context)), full.unwrap_or(th.dim())));
+    let spent = app.cfg.budget_usd.and_then(|b| th.limit(s.cost / b, 0.8, 1.0));
+    right.push(Span::styled(format!("  ${:.2} ", s.cost), spent.unwrap_or(th.text())));
     let lw: usize = left.iter().map(|s| s.content.width()).sum();
     let rw: usize = right.iter().map(|s| s.content.width()).sum();
     let gap = width.saturating_sub(lw + rw);
@@ -298,20 +309,22 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
             }
             Entry::Tool { name, summary, done, diff, .. } => {
                 out.push(Line::raw(""));
-                let (dot, dot_style) = match done {
-                    None => (SPINNER[(app.tick as usize) % SPINNER.len()], th.bold()),
-                    Some((true, _)) => ("●", th.text()),
-                    Some((false, _)) => ("●", th.faint()),
+                // A call the user turned down did not fail.
+                let (sign, state) = match done {
+                    None => ("", th.bold()),
+                    Some((true, _)) => ("", th.ok()),
+                    Some((false, r)) if r.starts_with("The user declined") => ("⚠ ", th.warn()),
+                    Some((false, _)) => ("✗ ", th.err()),
                 };
-                let mut head = vec![Span::styled(format!("{dot} "), dot_style), Span::styled(display_name(name), th.bold())];
+                let dot = if done.is_none() { SPINNER[(app.tick as usize) % SPINNER.len()] } else { "●" };
+                let mut head = vec![Span::styled(format!("{dot} "), state), Span::styled(display_name(name), th.bold())];
                 if !summary.is_empty() {
                     head.push(Span::styled(format!("({})", ellipsize(summary, w.saturating_sub(display_name(name).width() + 6))), th.dim()));
                 }
                 out.push(Line::from(head));
                 if let Some((ok, result)) = done {
-                    let style = if *ok { th.dim() } else { th.text().add_modifier(Modifier::BOLD) };
-                    let res = if *ok { result.clone() } else { format!("✗ {result}") };
-                    out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), Span::styled(ellipsize(&res, w.saturating_sub(6)), style)]));
+                    let style = if *ok { th.dim() } else { state };
+                    out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), Span::styled(ellipsize(&format!("{sign}{result}"), w.saturating_sub(6)), style)]));
                 }
                 if let Some(d) = diff {
                     let limit = if app.expand { usize::MAX } else { 14 };
@@ -330,13 +343,25 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
             Entry::Notice(n) => {
                 out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), Span::styled(n.clone(), th.dim())]));
             }
+            Entry::Success(s) => {
+                out.push(Line::from(vec![Span::styled("  ✓ ", th.ok()), Span::styled(s.clone(), th.dim())]));
+            }
+            Entry::Warning(m) => {
+                out.push(Line::raw(""));
+                out.extend(wrap_plain(m, th.warn(), w, vec![Span::styled("⚠ ", th.warn())], vec![Span::raw("  ")]));
+            }
             Entry::Error(e) => {
                 out.push(Line::raw(""));
-                out.extend(wrap_plain(e, th.text(), w, vec![Span::styled("✗ ", th.bold())], vec![Span::raw("  ")]));
+                out.extend(wrap_plain(e, th.err(), w, vec![Span::styled("✗ ", th.err())], vec![Span::raw("  ")]));
             }
             Entry::Shell { command, output } => {
                 out.push(Line::raw(""));
-                out.push(Line::from(vec![Span::styled("! ", th.bold()), Span::styled(command.clone(), th.bold())]));
+                let (end, state) = match output {
+                    None => ("", th.bold()),
+                    Some((true, _)) => ("  ✓", th.ok()),
+                    Some((false, _)) => ("  ✗", th.err()),
+                };
+                out.push(Line::from(vec![Span::styled("! ", state), Span::styled(command.clone(), th.bold()), Span::styled(end, state)]));
                 match output {
                     None => out.push(Line::from(Span::styled("  ⎿  running…", th.faint()))),
                     Some((_, text)) => {
@@ -376,7 +401,7 @@ fn diff_line(app: &App, dl: &nyxar_core::diff::DiffLine, w: usize) -> Line<'stat
     let text = ellipsize(&dl.text.replace('\t', "    "), w.saturating_sub(10));
     match dl.kind {
         DiffKind::Added => {
-            let style = if th.plain { Style::default() } else { Style::default().fg(th.bright).bg(th.add_bg) };
+            let style = if th.plain { Style::default() } else { Style::default().fg(th.add_fg).bg(th.add_bg) };
             let fill = w.saturating_sub(8 + num.len() + text.width());
             Line::from(vec![
                 Span::raw("   "),
@@ -427,7 +452,8 @@ fn draw_permission(f: &mut Frame, app: &App, area: Rect) {
     let h = (shown + 10) as u16;
     let r = Rect { x: area.x + 2, y: area.bottom().saturating_sub(h + 1), width: w, height: h };
     f.render_widget(Clear, r);
-    let block = panel(app, t("Permission"));
+    // nyxar waits for the user here.
+    let block = panel(app, t("Permission")).border_style(th.warn());
     let inner = block.inner(r);
     f.render_widget(block, r);
     let iw = inner.width as usize;
@@ -558,7 +584,7 @@ fn draw_login(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::raw(""));
     }
     if let Some(m) = &form.message {
-        lines.extend(wrap_plain(m, th.dim(), iw, vec![], vec![]));
+        lines.extend(wrap_plain(m, th.marked(m).unwrap_or(th.dim()), iw, vec![], vec![]));
     }
     lines.push(Line::from(Span::styled(t("Stored in the system keychain, never in plain text"), th.faint())));
     lines.push(Line::from(Span::styled("enter save · ctrl+t test · tab next field · esc back", th.faint())));
@@ -573,7 +599,13 @@ fn draw_text(f: &mut Frame, app: &App, area: Rect) {
     let block = panel(app, title);
     let inner = block.inner(r);
     f.render_widget(block, r);
-    let lines: Vec<Line> = body.lines().map(|l| Line::from(Span::styled(l.to_string(), th.text()))).collect();
+    let lines: Vec<Line> = body
+        .lines()
+        .map(|l| match (th.marked(l), l.char_indices().nth(1)) {
+            (Some(sign), Some((i, _))) => Line::from(vec![Span::styled(l[..i].to_string(), sign), Span::styled(l[i..].to_string(), th.text())]),
+            _ => Line::from(Span::styled(l.to_string(), th.text())),
+        })
+        .collect();
     let h = inner.height.saturating_sub(1) as usize;
     let s = (*scroll).min(lines.len().saturating_sub(h));
     let visible: Vec<Line> = lines.into_iter().skip(s).take(h).collect();
@@ -634,7 +666,7 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
 
     let mut foot = vec![Line::raw("")];
     match (&m.error, selected) {
-        (Some(e), _) => foot.extend(wrap_plain(&format!("✗ {e}"), th.bold(), iw, vec![Span::raw(" ")], vec![Span::raw(" ")])),
+        (Some(e), _) => foot.extend(wrap_plain(&format!("✗ {e}"), th.err(), iw, vec![Span::raw(" ")], vec![Span::raw(" ")])),
         (None, Some(id)) => foot.extend(wrap_plain(id.help(), th.dim(), iw, vec![Span::raw(" ")], vec![Span::raw(" ")])),
         _ => {}
     }
@@ -657,6 +689,7 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
 mod tests {
     use super::*;
     use crate::app::{App, Entry};
+    use crate::theme::Theme;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -670,6 +703,53 @@ mod tests {
             s.push('\n');
         }
         s
+    }
+
+    #[tokio::test]
+    async fn color_marks_the_state() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), budget_usd: Some(1.0), ..Default::default() };
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        app.overlay = Overlay::None;
+        app.entries.clear();
+        let tool = |summary: &str, ok: bool, result: &str| Entry::Tool {
+            id: summary.into(),
+            name: "bash".into(),
+            summary: summary.into(),
+            done: Some((ok, result.into())),
+            diff: None,
+        };
+        app.entries.push(tool("one", true, "fine"));
+        app.entries.push(tool("two", false, "exit code 1"));
+        app.entries.push(tool("three", false, "The user declined this call."));
+        app.entries.push(Entry::Success("Copied.".into()));
+        app.entries.push(Entry::Warning("returned 429".into()));
+        app.entries.push(Entry::Error("no such host".into()));
+        app.entries.push(Entry::Shell { command: "false".into(), output: Some((false, String::new())) });
+        app.status.cost = 0.9;
+
+        for theme in [Theme::dark(), Theme::light(), Theme::plain()] {
+            app.theme = theme;
+            let mut term = Terminal::new(TestBackend::new(90, 40)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            let screen = dump(&term);
+            let buf = term.backend().buffer();
+            // The color of `sign` in the row that holds `text`.
+            let color = |text: &str, sign: &str| {
+                let y = screen.lines().position(|l| l.contains(text)).unwrap_or_else(|| panic!("no {text} in {screen}")) as u16;
+                (0..90).map(|x| &buf[(x, y)]).find(|c| c.symbol() == sign).unwrap_or_else(|| panic!("no {sign} at {text}")).fg
+            };
+            assert_eq!(color("(one)", "●"), theme.ok);
+            assert_eq!(color("(two)", "●"), theme.err);
+            assert_eq!(color("exit code 1", "✗"), theme.err);
+            assert_eq!(color("(three)", "●"), theme.warn);
+            assert_eq!(color("Copied.", "✓"), theme.ok);
+            assert_eq!(color("returned 429", "⚠"), theme.warn);
+            assert_eq!(color("no such host", "✗"), theme.err);
+            assert_eq!(color("! false", "✗"), theme.err);
+            assert_eq!(color("$0.90", "$"), theme.warn);
+        }
     }
 
     #[tokio::test]

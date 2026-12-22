@@ -353,7 +353,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
                     eprintln!("\nerror: {e}");
                 }
             }
-            AgentEvent::Notice(n) if !json_out => eprintln!("\n{n}"),
+            AgentEvent::Notice(n) | AgentEvent::Warning(n) if !json_out => eprintln!("\n{n}"),
             _ => {}
         }
     }

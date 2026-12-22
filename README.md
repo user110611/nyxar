@@ -31,6 +31,7 @@ nyxar читает и правит файлы, запускает команды
 - **Деньги и контекст на виду.** Токены и стоимость считаются в реальном времени. Есть лимит бюджета, индикатор контекста и автосжатие.
 - **Скриншоты и картинки.** `alt+v` прикладывает картинку из буфера, `alt+s` делает снимок экрана, файл можно перетащить в окно. Большие картинки сами уменьшаются до размера, который примет модель.
 - **Вставка без сюрпризов.** Многострочный текст вставляется целиком и ничего не отправляет сам. Длинный сворачивается в метку, модель получает его полностью.
+- **Цвет показывает состояние.** Зеленый: готово. Красный: ошибка. Желтый: лимит, отказ или контекст почти заполнен. Рядом всегда есть знак `✓` `✗` `⚠`, так что с `NO_COLOR` все тоже понятно.
 - **Настройки под рукой.** `f2` открывает меню: язык, тема, модель, права, бюджет. Каждое изменение сразу сохраняется.
 - **Обновление на месте.** Когда выходит новая версия, nyxar показывает это над полем ввода. `/update` скачивает ее, ставит и возвращает вас в тот же разговор.
 - **Удобный ввод.** `@файл` с автодополнением, `!команда` в shell, многострочный ввод с отменой правок, история через `ctrl+r`, очередь сообщений. Сочетания клавиш работают и в русской раскладке.
@@ -164,6 +165,7 @@ nyxar is an agentic coding CLI for any LLM, written in Rust. It reads and edits 
 - Screenshots and images: `alt+v` attaches the clipboard image, `alt+s` takes a screenshot, or drop a file onto the window.
 - Multi-line pastes arrive whole and send nothing by themselves; long ones fold into a label.
 - Settings menu on `f2`, help on `f1`.
+- Color marks the state: green for done, red for failed, yellow for limits.
 - `/update` installs a new version and brings you back to the same session.
 - `@file` mentions, `!shell`, undo, input history, message queue.
 - MCP servers, custom Markdown slash commands, hooks, profiles, fallback provider. Headless mode: `nyxar -p "..." --json`.

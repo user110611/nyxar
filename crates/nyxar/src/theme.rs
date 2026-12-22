@@ -1,4 +1,5 @@
-//! Monochrome themes, gradients and the logo.
+//! Themes, gradients and the logo. The interface is grey; color only marks a
+//! state, and always next to a sign or a word that says the same.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -15,7 +16,12 @@ pub struct Theme {
     pub grad_to: u8,
     pub add_bg: Color,
     pub del_bg: Color,
+    pub add_fg: Color,
     pub del_fg: Color,
+    /// Done, needs attention, failed.
+    pub ok: Color,
+    pub warn: Color,
+    pub err: Color,
     pub sel_bg: Color,
     pub sel_fg: Color,
     pub code: Color,
@@ -36,9 +42,13 @@ impl Theme {
             border: grey(74),
             grad_from: 255,
             grad_to: 85,
-            add_bg: grey(48),
-            del_bg: grey(24),
-            del_fg: grey(125),
+            add_bg: Color::Rgb(22, 48, 30),
+            del_bg: Color::Rgb(56, 24, 26),
+            add_fg: Color::Rgb(200, 240, 208),
+            del_fg: Color::Rgb(214, 150, 150),
+            ok: Color::Rgb(110, 200, 125),
+            warn: Color::Rgb(230, 190, 85),
+            err: Color::Rgb(242, 105, 105),
             sel_bg: grey(229),
             sel_fg: grey(10),
             code: grey(200),
@@ -55,9 +65,13 @@ impl Theme {
             border: grey(175),
             grad_from: 10,
             grad_to: 160,
-            add_bg: grey(222),
-            del_bg: grey(240),
-            del_fg: grey(140),
+            add_bg: Color::Rgb(214, 240, 219),
+            del_bg: Color::Rgb(252, 226, 226),
+            add_fg: Color::Rgb(16, 70, 32),
+            del_fg: Color::Rgb(140, 50, 50),
+            ok: Color::Rgb(20, 120, 50),
+            warn: Color::Rgb(145, 95, 0),
+            err: Color::Rgb(190, 35, 35),
             sel_bg: grey(25),
             sel_fg: grey(245),
             code: grey(60),
@@ -77,7 +91,11 @@ impl Theme {
             grad_to: 0,
             add_bg: Color::Reset,
             del_bg: Color::Reset,
+            add_fg: Color::Reset,
             del_fg: Color::Reset,
+            ok: Color::Reset,
+            warn: Color::Reset,
+            err: Color::Reset,
             sel_bg: Color::Reset,
             sel_fg: Color::Reset,
             code: Color::Reset,
@@ -106,6 +124,24 @@ impl Theme {
     }
     pub fn faint(&self) -> Style {
         self.s(self.faint)
+    }
+    pub fn ok(&self) -> Style {
+        self.s(self.ok)
+    }
+    pub fn warn(&self) -> Style {
+        self.s(self.warn)
+    }
+    pub fn err(&self) -> Style {
+        self.s(self.err)
+    }
+    /// The color of the sign a line starts with, if it has one.
+    pub fn marked(&self, line: &str) -> Option<Style> {
+        match line.trim_start().chars().next()? {
+            '✓' => Some(self.ok()),
+            '⚠' => Some(self.warn()),
+            '✗' => Some(self.err()),
+            _ => None,
+        }
     }
     pub fn bold(&self) -> Style {
         self.s(self.bright).add_modifier(Modifier::BOLD)
@@ -164,14 +200,23 @@ impl Theme {
             .collect()
     }
 
-    /// A bar like `████░░░░` whose filled part has a gradient.
-    pub fn bar(&self, fraction: f64, width: usize) -> Vec<Span<'static>> {
+    /// How close something is to its limit: `near` turns it yellow, `full` red.
+    pub fn limit(&self, fraction: f64, near: f64, full: f64) -> Option<Style> {
+        match fraction {
+            f if f >= full => Some(self.err()),
+            f if f >= near => Some(self.warn()),
+            _ => None,
+        }
+    }
+
+    /// A bar like `████░░░░` whose filled part has a gradient, or `style`.
+    pub fn bar(&self, fraction: f64, width: usize, style: Option<Style>) -> Vec<Span<'static>> {
         let filled = ((fraction.clamp(0.0, 1.0) * width as f64).round()) as usize;
         let mut v = Vec::new();
         for i in 0..width {
             if i < filled {
                 let t = if width > 1 { i as f32 / (width - 1) as f32 } else { 0.0 };
-                v.push(Span::styled("█", if self.plain { Style::default() } else { Style::default().fg(self.level(t)) }));
+                v.push(Span::styled("█", style.unwrap_or_else(|| self.s(self.level(t)))));
             } else {
                 v.push(Span::styled("░", self.faint()));
             }

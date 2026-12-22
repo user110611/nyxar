@@ -47,6 +47,8 @@ pub enum AgentEvent {
     Usage { turn: Usage, cost_usd: f64, total_cost_usd: f64, context_tokens: u64 },
     Todos(Vec<Todo>),
     Notice(String),
+    /// A limit was hit, or something went on in another way than asked.
+    Warning(String),
     Error(String),
     /// The turn is over.
     Done,
@@ -183,7 +185,7 @@ impl Agent {
             Ok(r) => Ok(r),
             Err(e) => {
                 let Some((fp, fm)) = self.fallback.clone() else { return Err(e) };
-                let _ = tx.send(AgentEvent::Notice(format!("{e}. Retrying on {}.", fm)));
+                let _ = tx.send(AgentEvent::Warning(format!("{e}. Retrying on {}.", fm)));
                 let mut req = req;
                 req.model = fm;
                 stream_once(&fp, &req, tx).await
@@ -238,7 +240,7 @@ impl Agent {
     async fn run_inner(&mut self, user_message: Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
         self.close_dangling_calls(tx);
         if self.context_tokens > context_window(&self.model) * 85 / 100 {
-            let _ = tx.send(AgentEvent::Notice("Context is almost full; compacting first.".into()));
+            let _ = tx.send(AgentEvent::Warning("Context is almost full; compacting first.".into()));
             self.compact(tx).await?;
         }
         self.checkpoints.push(Checkpoint {
@@ -261,7 +263,7 @@ impl Agent {
                 StopReason::EndTurn => break,
                 StopReason::PauseTurn => continue,
                 StopReason::MaxTokens => {
-                    let _ = tx.send(AgentEvent::Notice("The reply reached the output limit and was cut off.".into()));
+                    let _ = tx.send(AgentEvent::Warning("The reply reached the output limit and was cut off.".into()));
                     break;
                 }
                 StopReason::Refusal(why) => {
@@ -269,7 +271,7 @@ impl Agent {
                     break;
                 }
                 StopReason::Other(s) => {
-                    let _ = tx.send(AgentEvent::Notice(format!("Stopped: {s}")));
+                    let _ = tx.send(AgentEvent::Warning(format!("Stopped: {s}")));
                     break;
                 }
                 StopReason::ToolUse => {
@@ -283,7 +285,7 @@ impl Agent {
                     if let Some(b) = self.budget_usd
                         && self.total_cost >= b
                     {
-                        let _ = tx.send(AgentEvent::Notice(format!("Budget of ${b:.2} reached; stopping.")));
+                        let _ = tx.send(AgentEvent::Warning(format!("Budget of ${b:.2} reached; stopping.")));
                         break;
                     }
                 }

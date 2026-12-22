@@ -41,6 +41,10 @@ pub enum Entry {
     Thinking(String),
     Tool { id: String, name: String, summary: String, done: Option<(bool, String)>, diff: Option<DiffSummary> },
     Notice(String),
+    /// Something the user asked for is done.
+    Success(String),
+    /// A limit, or something that needs another try.
+    Warning(String),
     Error(String),
     Shell { command: String, output: Option<(bool, String)> },
     /// An answer that is not part of the conversation (/btw, /compare).
@@ -271,6 +275,17 @@ fn normalize(mut k: KeyEvent) -> KeyEvent {
     k
 }
 
+/// Whether a provider refused only for now: too many requests, no credit left
+/// or no free capacity.
+fn is_limit(error: &str) -> bool {
+    const SIGNS: [&str; 11] = [
+        "rate limit", "rate_limit", "ratelimit", "too many requests", "returned 429", "overloaded", "returned 529", "quota",
+        "credit balance", "insufficient credit", "usage limit",
+    ];
+    let e = error.to_lowercase();
+    SIGNS.iter().any(|s| e.contains(s))
+}
+
 /// Whether a paste is too long to show in the editor as it is.
 fn is_long(text: &str, max_lines: usize) -> bool {
     max_lines > 0 && (text.lines().count() > max_lines || text.chars().count() > INLINE_CHARS)
@@ -451,6 +466,14 @@ impl App {
 
     fn notice(&mut self, s: impl Into<String>) {
         self.entries.push(Entry::Notice(s.into()));
+    }
+
+    fn success(&mut self, s: impl Into<String>) {
+        self.entries.push(Entry::Success(s.into()));
+    }
+
+    fn warn(&mut self, s: impl Into<String>) {
+        self.entries.push(Entry::Warning(s.into()));
     }
 
     fn error(&mut self, s: impl Into<String>) {
@@ -736,7 +759,7 @@ impl App {
             }
             self.input.set(&waiting.join("\n"));
         }
-        self.notice(t("Interrupted"));
+        self.warn(t("Interrupted"));
     }
 
     // ----- overlays ------------------------------------------------------
@@ -839,7 +862,7 @@ impl App {
                         Overlay::None
                     }
                     Err(e) => {
-                        f.message = Some(e.to_string());
+                        f.message = Some(format!("✗ {e}"));
                         Overlay::Login(f)
                     }
                 },
@@ -906,7 +929,7 @@ impl App {
                             && let Ok(id) = self.store.fork_session(&it.key)
                         {
                             self.resume(&id).await;
-                            self.notice("Forked; you are in the copy.");
+                            self.success("Forked; you are in the copy.");
                             return;
                         }
                         Overlay::Picker(p)
@@ -985,7 +1008,7 @@ impl App {
                             prompt = fold_long(&mut self.input, prompt, self.cfg.paste_lines);
                         }
                         self.input.set(&prompt);
-                        self.notice("Rewound: files and conversation are back to before that prompt.");
+                        self.success("Rewound: files and conversation are back to before that prompt.");
                     }
                     Err(e) => self.error(e.to_string()),
                 }
@@ -1144,14 +1167,14 @@ impl App {
                     };
                     let quiet = mpsc::unbounded_channel().0;
                     p.chat(&req, &quiet).await?;
-                    Ok::<String, anyhow::Error>("Connection works.".into())
+                    Ok::<String, anyhow::Error>("✓ Connection works.".into())
                 } else {
                     let n = tokio::time::timeout(std::time::Duration::from_secs(15), p.list_models()).await??.len();
-                    Ok(format!("Connection works: {n} models available."))
+                    Ok(format!("✓ Connection works: {n} models available."))
                 }
             }
             .await
-            .unwrap_or_else(|e| format!("Test failed: {e}"));
+            .unwrap_or_else(|e| format!("{} Test failed: {e}", if is_limit(&e.to_string()) { "⚠" } else { "✗" }));
             let _ = tx.send(UiMsg::LoginTest(msg));
         });
     }
@@ -1292,7 +1315,7 @@ impl App {
             Err(_) => false,
         };
         if !switched {
-            self.error("Wait until the current turn ends to switch models.");
+            self.warn("Wait until the current turn ends to switch models.");
             return;
         }
         self.status.provider = provider_id.clone();
@@ -1351,11 +1374,11 @@ impl App {
 
     pub async fn resume(&mut self, id: &str) {
         if self.is_running() {
-            self.error("Wait until the current turn ends.");
+            self.warn("Wait until the current turn ends.");
             return;
         }
         let Ok(Some(meta)) = self.store.get(id) else {
-            self.error("No such session.");
+            self.warn("No such session.");
             return;
         };
         let messages = self.store.load_messages(id).unwrap_or_default();
@@ -1554,7 +1577,7 @@ impl App {
                 }
             }
             Ok(Ok(Clip::Text(t))) => self.paste(&t).await,
-            Ok(Ok(Clip::Empty)) => self.notice(tr("The clipboard is empty.", "Буфер обмена пуст.")),
+            Ok(Ok(Clip::Empty)) => self.warn(tr("The clipboard is empty.", "Буфер обмена пуст.")),
             Ok(Err(e)) => self.error(format!("{e:#}")),
             Err(e) => self.error(e.to_string()),
         }
@@ -1580,7 +1603,7 @@ impl App {
         match &self.update {
             Update::Loading(..) => return self.notice(tr("Already downloading.", "Уже скачивается.")),
             Update::Installed(_) if self.is_busy() => {
-                return self.notice(tr("Wait until the work ends, then enter /update again.", "Дождитесь конца работы и введите /update ещё раз."));
+                return self.warn(tr("Wait until the work ends, then enter /update again.", "Дождитесь конца работы и введите /update ещё раз."));
             }
             Update::Installed(_) => {
                 self.restart = true;
@@ -1621,7 +1644,7 @@ impl App {
             }
             Ok(Update::None) => {
                 self.update = Update::None;
-                self.notice(format!("{} ({}).", tr("This is the latest version", "Это последняя версия"), update::CURRENT));
+                self.success(format!("{} ({}).", tr("This is the latest version", "Это последняя версия"), update::CURRENT));
             }
             // Found in the background, while the user may have been faster.
             Ok(Update::Available(_)) if !matches!(self.update, Update::None | Update::Available(_)) => {}
@@ -1630,7 +1653,7 @@ impl App {
                 if !self.is_busy() && self.input.is_empty() && matches!(self.overlay, Overlay::None) {
                     self.restart = true;
                 } else {
-                    self.notice(format!("nyxar {v}: {}", tr("installed. Enter /update again to restart into it.", "установлено. Введите /update ещё раз, чтобы перезапуститься.")));
+                    self.success(format!("nyxar {v}: {}", tr("installed. Enter /update again to restart into it.", "установлено. Введите /update ещё раз, чтобы перезапуститься.")));
                 }
                 self.update = Update::Installed(v);
             }
@@ -1660,7 +1683,7 @@ impl App {
     /// Says what happened, on the first start after an update.
     pub fn greet_after_update(&mut self) {
         if let Some(from) = update::updated_from() {
-            self.notice(format!("nyxar {from} → {} · {}", update::CURRENT, update::notes_url(update::CURRENT)));
+            self.success(format!("nyxar {from} → {} · {}", update::CURRENT, update::notes_url(update::CURRENT)));
         }
     }
 
@@ -1674,9 +1697,9 @@ impl App {
             (Some(a), "code") => last_code_block(a),
             (a, _) => a.map(String::from),
         };
-        let Some(text) = text else { return self.error(tr("Nothing to copy yet.", "Копировать пока нечего.")) };
+        let Some(text) = text else { return self.warn(tr("Nothing to copy yet.", "Копировать пока нечего.")) };
         match clip::copy(&text) {
-            Ok(()) => self.notice(tr("Copied.", "Скопировано.")),
+            Ok(()) => self.success(tr("Copied.", "Скопировано.")),
             Err(e) => self.error(e.to_string()),
         }
     }
@@ -1931,8 +1954,13 @@ impl App {
             }
             AgentEvent::Todos(t) => self.todos = t,
             AgentEvent::Notice(n) => self.notice(n),
+            AgentEvent::Warning(w) => self.warn(w),
             AgentEvent::Error(e) => {
-                self.error(e);
+                if is_limit(&e) {
+                    self.warn(e);
+                } else {
+                    self.error(e);
+                }
                 if self.sent_images {
                     self.notice(tr(
                         "If this model cannot see images: /model to switch, or /rewind to take the image back.",
@@ -2013,7 +2041,7 @@ impl App {
             "logout" => {
                 let p = self.status.provider.clone();
                 match Secrets::delete(&p) {
-                    Ok(()) => self.notice(format!("Key for {p} removed from the keychain.")),
+                    Ok(()) => self.success(format!("Key for {p} removed from the keychain.")),
                     Err(e) => self.error(e.to_string()),
                 }
             }
@@ -2048,7 +2076,7 @@ impl App {
             "resume" | "history" => self.open_resume(),
             "new" | "reset" => {
                 if busy {
-                    return self.error("Wait until the current turn ends.");
+                    return self.warn("Wait until the current turn ends.");
                 }
                 {
                     let mut a = self.agent.lock().await;
@@ -2072,16 +2100,16 @@ impl App {
                 Some(id) => match self.store.fork_session(id) {
                     Ok(new) => {
                         self.session_id = Some(new);
-                        self.notice("Forked: you are now in a copy of this session.");
+                        self.success("Forked: you are now in a copy of this session.");
                     }
                     Err(e) => self.error(e.to_string()),
                 },
-                None => self.error("Nothing to fork yet."),
+                None => self.warn("Nothing to fork yet."),
             },
             "rewind" | "undo" => self.open_rewind(),
             "compact" => {
                 if busy {
-                    return self.error("Wait until the current turn ends.");
+                    return self.warn("Wait until the current turn ends.");
                 }
                 self.notice("Compacting…");
                 self.spawn_turn(|agent, tx| {
@@ -2095,10 +2123,10 @@ impl App {
             }
             "btw" => {
                 if args.is_empty() {
-                    return self.error("Usage: /btw <question>");
+                    return self.warn("Usage: /btw <question>");
                 }
                 let Ok(a) = self.agent.try_lock() else {
-                    return self.error("Wait until the current turn ends.");
+                    return self.warn("Wait until the current turn ends.");
                 };
                 drop(a);
                 let agent = self.agent.clone();
@@ -2147,7 +2175,7 @@ impl App {
             ),
             "title" | "rename" => {
                 if args.is_empty() {
-                    return self.error("Usage: /title <new title>");
+                    return self.warn("Usage: /title <new title>");
                 }
                 self.title = args.to_string();
                 if let Some(id) = &self.session_id {
@@ -2253,7 +2281,7 @@ impl App {
 
     fn compare(&mut self, question: &str) {
         if question.is_empty() {
-            return self.error("Usage: /compare <question>");
+            return self.warn("Usage: /compare <question>");
         }
         let current = (self.status.provider.clone(), self.status.model.clone());
         let other = match (&self.cfg.fallback_provider, &self.cfg.fallback_model) {
@@ -2291,13 +2319,13 @@ impl App {
     }
 
     fn export(&mut self, path: &str) {
-        let Some(id) = self.session_id.clone() else { return self.error("Nothing to export yet.") };
+        let Some(id) = self.session_id.clone() else { return self.warn("Nothing to export yet.") };
         let Ok(Some(meta)) = self.store.get(&id) else { return };
         let messages = self.store.load_messages(&id).unwrap_or_default();
         let md = nyxar_store::export_markdown(&meta, &messages);
         let target = if path.is_empty() { self.cwd.join(format!("nyxar-{}.md", &id[..8])) } else { self.cwd.join(path) };
         match std::fs::write(&target, md) {
-            Ok(()) => self.notice(format!("Exported to {}", target.display())),
+            Ok(()) => self.success(format!("Exported to {}", target.display())),
             Err(e) => self.error(e.to_string()),
         }
     }
@@ -2562,6 +2590,22 @@ mod tests {
         app.set_mode(PermissionMode::Plan);
         let args = app.restart_args();
         assert_eq!(args, ["--permission-mode=plan", "--provider=ollama", "--model=some model", "--effort=high", "--resume=abc"]);
+    }
+
+    #[test]
+    fn tells_limits_from_failures() {
+        for e in [
+            "openai returned 429 Too Many Requests: slow down",
+            "Anthropic: rate_limit_error",
+            "Overloaded",
+            "You exceeded your current quota",
+            "Your credit balance is too low",
+        ] {
+            assert!(is_limit(e), "{e}");
+        }
+        for e in ["openai returned 401 Unauthorized", "no such file: notes-429.txt", "connection refused"] {
+            assert!(!is_limit(e), "{e}");
+        }
     }
 
     #[test]
