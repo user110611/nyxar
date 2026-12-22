@@ -171,7 +171,7 @@ pub enum Update {
 }
 
 /// How often an open nyxar looks for a new version.
-const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+const CHECK_EVERY: Duration = Duration::from_secs(3600);
 
 /// A provider that only tells the user to connect one.
 struct NoProvider(String);
