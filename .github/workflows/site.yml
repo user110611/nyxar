@@ -3,7 +3,7 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: [site/**, Cargo.toml, .github/workflows/site.yml]
+    paths: ['site/**', 'Cargo.toml', '.github/workflows/site.yml']
   workflow_dispatch:
 
 permissions:
@@ -32,5 +32,7 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v4
       # Tells Bing, Yandex and others that the pages have changed.
-      - run: sleep 20 && curl -sS --max-time 30 -w '%{http_code}\n' -H 'Content-Type: application/json' -d @site/dist/indexnow.json https://api.indexnow.org/indexnow
+      - run: |
+          sleep 20
+          curl -sS --max-time 30 -w '%{http_code}\n' -H 'Content-Type: application/json' -d @site/dist/indexnow.json https://api.indexnow.org/indexnow
         continue-on-error: true
