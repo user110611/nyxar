@@ -90,6 +90,8 @@ pub struct Config {
     pub temperature: Option<f64>,
     /// Shell command prefixes that never need approval, such as `cargo test`.
     pub allow_commands: Vec<String>,
+    /// Folders outside the project that nyxar may use like the project itself.
+    pub allow_folders: Vec<String>,
     /// Provider to switch to when the active one fails.
     pub fallback_provider: Option<String>,
     pub fallback_model: Option<String>,
@@ -130,6 +132,7 @@ impl Default for Config {
             budget_usd: None,
             temperature: None,
             allow_commands: Vec::new(),
+            allow_folders: Vec::new(),
             fallback_provider: None,
             fallback_model: None,
             small_model: None,

@@ -1,7 +1,7 @@
 //! The agent loop: model → tools → results → model, until the turn ends.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::diff::DiffSummary;
-use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, command_prefix, decide};
+use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, beyond, command_key, decide};
 use crate::prompt::{COMPACT_PROMPT, SUBAGENT_PROMPT, TITLE_PROMPT, system_prompt};
-use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, touched_path};
+use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, target_path, touched_path};
 
 const MAX_STEPS: usize = 150;
 const SUBAGENT_STEPS: usize = 40;
@@ -30,6 +30,8 @@ pub struct PermissionRequest {
     pub summary: String,
     /// The full command or input, for the prompt.
     pub detail: String,
+    /// The file or folder, when it lies outside the project.
+    pub outside: Option<String>,
     pub reply: oneshot::Sender<Decision>,
 }
 
@@ -82,6 +84,8 @@ pub struct Agent {
     pub mode: SharedMode,
     pub rules: SessionRules,
     pub allow_commands: Vec<String>,
+    /// Folders outside the project to treat as a part of it.
+    pub allow_folders: Vec<String>,
     pub cwd: PathBuf,
     pub mcp: Arc<McpHub>,
     pub total_usage: Usage,
@@ -129,6 +133,7 @@ impl Agent {
             mode: SharedMode::new(PermissionMode::Ask),
             rules: SessionRules::default(),
             allow_commands: Vec::new(),
+            allow_folders: Vec::new(),
             cwd,
             mcp: Arc::new(McpHub::default()),
             total_usage: Usage::default(),
@@ -325,10 +330,10 @@ impl Agent {
         Ok(())
     }
 
-    async fn ask(&self, call: &ToolCall, summary: &str, tx: &mpsc::UnboundedSender<AgentEvent>) -> Decision {
+    async fn ask(&self, call: &ToolCall, summary: &str, outside: Option<&Path>, tx: &mpsc::UnboundedSender<AgentEvent>) -> Decision {
         let detail = match call.name.as_str() {
             "bash" => call.input["command"].as_str().unwrap_or_default().to_string(),
-            "write_file" | "edit_file" => call.input["path"].as_str().unwrap_or_default().to_string(),
+            "read_file" | "write_file" | "edit_file" => call.input["path"].as_str().unwrap_or_default().to_string(),
             "web_fetch" => call.input["url"].as_str().unwrap_or_default().to_string(),
             _ => serde_json::to_string_pretty(&call.input).unwrap_or_default(),
         };
@@ -337,40 +342,54 @@ impl Agent {
             tool: call.name.clone(),
             summary: summary.to_string(),
             detail,
+            // Windows writes a followed path in a form that people do not use.
+            outside: outside.map(|p| {
+                let p = p.display().to_string();
+                p.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}")).or_else(|| p.strip_prefix(r"\\?\").map(String::from)).unwrap_or(p)
+            }),
             reply: rtx,
         }));
         rrx.await.unwrap_or(Decision::Deny(None))
     }
 
-    async fn execute(&mut self, call: &ToolCall, tx: &mpsc::UnboundedSender<AgentEvent>) -> ToolOutput {
-        let summary = call_summary(&call.name, &call.input, &self.cwd);
+    /// Checks a call against the rules and asks the user if they leave it
+    /// open. The error is what the model gets to read.
+    async fn permit(&mut self, call: &ToolCall, summary: &str, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<(), String> {
         let kind = Self::tool_kind(&call.name);
         let command = call.input["command"].as_str();
+        let outside = target_path(&call.name, &call.input, &self.cwd).and_then(|p| beyond(&p, kind == ToolKind::Edit, &self.cwd, &self.allow_folders));
+        match decide(self.mode.get(), kind, &call.name, command, &self.allow_commands, &self.rules, outside.as_deref()) {
+            Verdict::Allow => {}
+            Verdict::Deny(why) => return Err(why),
+            Verdict::Ask => match self.ask(call, summary, outside.as_deref(), tx).await {
+                Decision::AllowOnce => {}
+                Decision::AllowSession => {
+                    match (outside, kind) {
+                        (Some(p), ToolKind::Edit) => self.rules.edits.insert(p),
+                        (Some(p), _) => self.rules.reads.insert(p),
+                        (None, ToolKind::Shell) => self.rules.commands.insert(command_key(command.unwrap_or_default())),
+                        (None, _) => self.rules.tools.insert(call.name.clone()),
+                    };
+                }
+                Decision::Deny(note) => {
+                    return Err(match note {
+                        Some(n) if !n.trim().is_empty() => format!("The user declined this call and said: {n}"),
+                        _ => "The user declined this call. Ask what they want instead.".to_string(),
+                    });
+                }
+            },
+        }
+        Ok(())
+    }
 
+    async fn execute(&mut self, call: &ToolCall, tx: &mpsc::UnboundedSender<AgentEvent>) -> ToolOutput {
+        let summary = call_summary(&call.name, &call.input, &self.cwd);
         if let Some(reason) = self.run_hooks("pre_tool", &call.name, &call.input).await {
             return self.finish(call, tx, &summary, ToolOutput::err(format!("Blocked by a pre_tool hook: {reason}")));
         }
 
-        match decide(self.mode.get(), kind, &call.name, command, &self.allow_commands, &self.rules) {
-            Verdict::Allow => {}
-            Verdict::Deny(why) => return self.finish(call, tx, &summary, ToolOutput::err(why)),
-            Verdict::Ask => match self.ask(call, &summary, tx).await {
-                Decision::AllowOnce => {}
-                Decision::AllowSession => {
-                    if kind == ToolKind::Shell {
-                        self.rules.commands.insert(command_prefix(command.unwrap_or_default()));
-                    } else {
-                        self.rules.tools.insert(call.name.clone());
-                    }
-                }
-                Decision::Deny(note) => {
-                    let msg = match note {
-                        Some(n) if !n.trim().is_empty() => format!("The user declined this call and said: {n}"),
-                        _ => "The user declined this call. Ask what they want instead.".to_string(),
-                    };
-                    return self.finish(call, tx, &summary, ToolOutput::err(msg));
-                }
-            },
+        if let Err(why) = self.permit(call, &summary, tx).await {
+            return self.finish(call, tx, &summary, ToolOutput::err(why));
         }
 
         if let Some(path) = touched_path(&call.name, &call.input, &self.cwd)
@@ -466,11 +485,19 @@ impl Agent {
             let mut results = Vec::new();
             for c in reply.tool_calls() {
                 calls_made += 1;
-                let out = match c.name.as_str() {
-                    "read_file" => tools::read_file(&c.input, &self.cwd),
-                    "glob" => tools::glob(&c.input, &self.cwd),
-                    "grep" => tools::grep(&c.input, &self.cwd),
-                    other => Ok(ToolOutput::err(format!("{other} is not available to sub-agents"))),
+                let run = match c.name.as_str() {
+                    "read_file" => tools::read_file,
+                    "glob" => tools::glob,
+                    "grep" => tools::grep,
+                    other => {
+                        results.push(tool_result_block(&c.id, &format!("{other} is not available to sub-agents"), true));
+                        continue;
+                    }
+                };
+                let summary = call_summary(&c.name, &c.input, &self.cwd);
+                let out = match self.permit(&c, &summary, tx).await {
+                    Ok(()) => run(&c.input, &self.cwd),
+                    Err(why) => Ok(ToolOutput::err(why)),
                 }
                 .unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")));
                 results.push(tool_result_block(&c.id, &out.content, out.is_error));
@@ -732,5 +759,44 @@ mod tests {
         assert_eq!(prompt, "now really");
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Asks for a file next to the project, directly or through a sub-agent.
+    #[tokio::test]
+    async fn nothing_outside_is_read_or_changed_without_an_answer() {
+        let top = std::env::temp_dir().join(format!("nyxar-outside-{}", std::process::id()));
+        let project = top.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(top.join("secret.txt"), "secret\n").unwrap();
+        let call = |name: &str, input: Value| reply(vec![json!({"type": "tool_use", "id": "c", "name": name, "input": input})], StopReason::ToolUse);
+        let end = || reply(vec![json!({"type": "text", "text": "done"})], StopReason::EndTurn);
+        let read = || call("read_file", json!({"path": "../secret.txt"}));
+        let provider: SharedProvider = Arc::new(Scripted(Mutex::new(vec![
+            read(),
+            call("edit_file", json!({"path": "../secret.txt", "old_string": "secret", "new_string": "gone"})),
+            call("task", json!({"description": "look", "prompt": "look"})),
+            read(),
+            end(),
+            end(),
+        ])));
+        let mut agent = Agent::new(provider, "test", "claude-opus-5-5", project);
+        agent.mode.set(PermissionMode::AcceptEdits);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let user = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            while let Some(e) = rx.recv().await {
+                if let AgentEvent::Permission(p) = e {
+                    assert!(p.outside.unwrap().ends_with("secret.txt"));
+                    asked.push(p.tool);
+                    let _ = p.reply.send(Decision::Deny(None));
+                }
+            }
+            asked
+        });
+        agent.run(user_text("go"), tx).await;
+        assert_eq!(user.await.unwrap(), ["read_file", "edit_file", "read_file"]);
+        assert_eq!(std::fs::read_to_string(top.join("secret.txt")).unwrap(), "secret\n");
+        assert!(!serde_json::to_string(&agent.messages).unwrap().contains("     1\\tsecret"));
+        std::fs::remove_dir_all(&top).ok();
     }
 }

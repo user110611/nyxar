@@ -240,6 +240,14 @@ pub fn touched_path(name: &str, input: &Value, cwd: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The file or folder a built-in tool is about to open.
+pub fn target_path(name: &str, input: &Value, cwd: &Path) -> Option<PathBuf> {
+    match name {
+        "read_file" | "write_file" | "edit_file" | "glob" | "grep" => input["path"].as_str().map(|p| resolve(cwd, p)),
+        _ => None,
+    }
+}
+
 pub fn read_file(input: &Value, cwd: &Path) -> Result<ToolOutput> {
     let a: ReadIn = parse(input)?;
     let path = resolve(cwd, &a.path);

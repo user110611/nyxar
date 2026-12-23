@@ -481,6 +481,7 @@ async fn shots() -> Vec<(&'static str, String)> {
                 "git tag -a v0.2.0 -m \"nyxar 0.2.0\"\n\n{}",
                 tr("Creates an annotated tag on the current commit.", "Создает аннотированный тег на текущем коммите.")
             ),
+            outside: None,
             reply,
         },
         sel: 0,

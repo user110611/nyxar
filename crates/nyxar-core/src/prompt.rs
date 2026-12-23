@@ -65,7 +65,8 @@ Date: {date}{branch}
 - Ask the user when a decision is genuinely theirs; otherwise pick a sensible default and say which.
 - Never invent file contents, command output or test results. If something failed or was not checked, say so.
 - Keep replies short and concrete. The terminal shows Markdown: use it lightly. Refer to code as path:line.
-- Do not commit, push or delete data unless the user asks.",
+- Do not commit, push or delete data unless the user asks.
+- Stay in the working directory. The user has to approve every file outside it.",
         cwd = cwd.display()
     );
     if mode == PermissionMode::Plan {

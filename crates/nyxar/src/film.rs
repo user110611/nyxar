@@ -319,7 +319,7 @@ fn done_text() -> &'static str {
 fn permission(command: &str, why: &str) -> Overlay {
     let (reply, _r) = tokio::sync::oneshot::channel();
     Overlay::Permission(PermissionPrompt {
-        req: PermissionRequest { tool: "bash".into(), summary: command.into(), detail: format!("{command}\n\n{why}"), reply },
+        req: PermissionRequest { tool: "bash".into(), summary: command.into(), detail: format!("{command}\n\n{why}"), outside: None, reply },
         sel: 0,
         note: None,
         scroll: 0,

@@ -617,9 +617,12 @@ fn draw_permission(f: &mut Frame, full: &mut App, area: Rect) {
     // Every character of what is about to run can be seen: long lines wrap,
     // many lines scroll.
     let detail = hard_wrap(&p.req.detail, (w as usize).saturating_sub(4).max(10));
+    // Where a link or `..` leads is shown whole too.
+    let outside = p.req.outside.as_ref().map(|p| format!("{}: {p}", tr("Outside the project", "Вне проекта")));
+    let outside = outside.map(|o| hard_wrap(&o, (w as usize).saturating_sub(4).max(10))).unwrap_or_default();
     let shown = detail.len().min((area.height as usize).saturating_sub(13).clamp(3, 16));
     let scroll = p.scroll.min(detail.len() - shown);
-    let h = (shown + 10) as u16;
+    let h = (shown + 10 + outside.len()) as u16;
     let r = Rect { x: area.x + 2, y: area.bottom().saturating_sub(h + 1), width: w, height: h };
     f.render_widget(Clear, r);
     // nyxar waits for the user here.
@@ -643,6 +646,7 @@ fn draw_permission(f: &mut Frame, full: &mut App, area: Rect) {
             Span::styled(tr(" · pgup/pgdn: the whole command", " · pgup/pgdn: вся команда"), th.faint()),
         ]));
     }
+    lines.extend(outside.into_iter().map(|o| Line::from(Span::styled(o, th.warn()))));
     lines.push(Line::raw(""));
     let opts = [t("Allow once"), t("Allow for this session"), t("Deny and tell nyxar what to do instead")];
     for (i, o) in opts.iter().enumerate() {
@@ -889,6 +893,27 @@ mod tests {
         let rows = hard_wrap(&cmd, 40);
         assert!(rows.iter().all(|r| r.width() <= 40));
         assert_eq!(rows.concat(), cmd.replace('\n', "").replace('\u{1b}', "�"));
+    }
+
+    #[tokio::test]
+    async fn the_question_names_a_file_outside_the_project() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { provider: "ollama".into(), providers: nyxar_config::builtin_providers(), ..Default::default() };
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        let far = format!("/{}/secret.txt", "far/".repeat(30));
+        app.overlay = Overlay::Permission(crate::app::PermissionPrompt {
+            req: nyxar_core::PermissionRequest { tool: "read_file".into(), summary: "link/secret.txt".into(), detail: "link/secret.txt".into(), outside: Some(far.clone()), reply },
+            sel: 0,
+            note: None,
+            scroll: 0,
+        });
+        let mut term = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let screen: String = dump(&term).chars().filter(|c| !c.is_whitespace() && *c != '│' && *c != '┃').collect();
+        assert!(screen.contains(&far), "{screen}");
+        assert!(screen.contains("3."), "{screen}");
     }
 
     #[tokio::test]

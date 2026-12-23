@@ -125,7 +125,7 @@ export default {
       ['Which models work?', 'Claude, OpenAI, Gemini, OpenRouter models, local ones through Ollama and LM Studio, and any service with an OpenAI-compatible API.'],
       ['Where does my code go?', 'Only to the provider you picked. With a local model the code never leaves your computer. Nyxar has no server of its own and the history stays with you. It asks GitHub about new versions, which you can turn off in f2.'],
       ['Where does it run?', 'Windows, macOS on Intel and Apple Silicon, Linux on x86_64 and arm64.'],
-      ['Can it break something?', 'By default nyxar asks before it edits files or runs commands. If you do not like an edit, /rewind brings back both the files and the conversation.'],
+      ['Can it break something?', 'By default nyxar asks before it edits files, runs commands or reads anything outside the project. If you do not like an edit, /rewind brings back both the files and the conversation.'],
     ],
   },
   foot: { issues: 'Report a problem', changes: "What's new", license: 'License', top: 'Back to top' },

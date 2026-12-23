@@ -286,6 +286,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     agent.effort = cfg.effort.clone();
     agent.mode.set(PermissionMode::parse(&cfg.permission_mode));
     agent.allow_commands = cfg.allow_commands.clone();
+    agent.allow_folders = cfg.allow_folders.clone();
     agent.hooks = cfg.hooks.clone();
     agent.budget_usd = cfg.budget_usd;
     agent.temperature = cfg.temperature;
@@ -326,7 +327,8 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
                 if json_out {
                     println!("{}", json!({"type": "permission_denied", "tool": req.tool, "summary": req.summary}));
                 } else {
-                    eprintln!("\n[denied {}: {} — use --permission-mode auto or bypass]", req.tool, req.summary);
+                    let way = if req.outside.is_some() { "add the folder to allow_folders or use --permission-mode bypass" } else { "use --permission-mode auto or bypass" };
+                    eprintln!("\n[denied {}: {} — {way}]", req.tool, req.summary);
                 }
                 let _ = req.reply.send(Decision::Deny(Some("Not allowed in non-interactive mode.".into())));
             }

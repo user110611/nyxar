@@ -391,6 +391,7 @@ impl App {
         let mode = PermissionMode::parse(&cfg.permission_mode);
         agent.mode.set(mode);
         agent.allow_commands = cfg.allow_commands.clone();
+        agent.allow_folders = cfg.allow_folders.clone();
         agent.hooks = cfg.hooks.clone();
         agent.budget_usd = cfg.budget_usd;
         agent.temperature = cfg.temperature;
@@ -2001,6 +2002,7 @@ impl App {
         self.text_open = false;
         let effort = self.status.effort.clone();
         let allow = self.cfg.allow_commands.clone();
+        let folders = self.cfg.allow_folders.clone();
         let budget = self.cfg.budget_usd;
         let hooks = self.cfg.hooks.clone();
         let temperature = self.cfg.temperature;
@@ -2009,6 +2011,7 @@ impl App {
             let mut a = agent.lock().await;
             a.effort = effort;
             a.allow_commands = allow;
+            a.allow_folders = folders;
             a.budget_usd = budget;
             a.hooks = hooks;
             a.temperature = temperature;
@@ -2427,13 +2430,22 @@ impl App {
                 for c in &self.cfg.allow_commands {
                     body.push_str(&format!("  {c}\n"));
                 }
+                body.push_str("\nFolders outside the project (config):\n");
+                for f in &self.cfg.allow_folders {
+                    body.push_str(&format!("  {f}\n"));
+                }
                 if let Ok(a) = self.agent.try_lock() {
                     body.push_str("\nAllowed this session:\n");
                     for t in &a.rules.tools {
                         body.push_str(&format!("  tool {t}\n"));
                     }
                     for c in &a.rules.commands {
-                        body.push_str(&format!("  command {c}…\n"));
+                        body.push_str(&format!("  command {c}\n"));
+                    }
+                    for (what, set) in [("read", &a.rules.reads), ("edit", &a.rules.edits)] {
+                        for p in set {
+                            body.push_str(&format!("  {what} {}\n", p.display()));
+                        }
                     }
                 }
                 self.overlay = Overlay::Text { title: "Permissions".into(), body, scroll: 0 };

@@ -31,7 +31,7 @@ nyxar читает и правит файлы, запускает команды
 - **Юкс.** Летучая мышь сидит рядом с полем ввода и показывает, чем занят nyxar: думает, работает, ждет разрешения, радуется или устала от лимитов. По файлам он бегает глазами, правки печатает крыльями, после долгой работы танцует, а от скуки ловит светлячка. Если долго не печатать, засыпает вниз головой. На Новый год надевает колпак. Погладить можно мышью или через `/yux`, отключить в `f2`.
 - **Любая модель.** Claude (официальный SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, локальные Ollama и LM Studio, свой адрес. Модель и провайдер меняются на лету через `/model`.
 - **Ключи в системном хранилище.** `/login` кладет ключ в Windows Credential Manager, macOS Keychain или Secret Service, а не в файл.
-- **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Команда перед запуском видна целиком, длинную листают `pgup` и `pgdn`. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого.
+- **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Команда перед запуском видна целиком, длинную листают `pgup` и `pgdn`. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого. О каждом файле вне папки проекта nyxar спрашивает отдельно, даже если его нужно только прочитать.
 - **История и откат.** Сессии хранятся локально в SQLite. Есть `/resume` с поиском, форк, `nyxar -c`. `/rewind` откатывает и файлы, и разговор к любому запросу.
 - **Деньги и контекст на виду.** Токены и стоимость считаются в реальном времени. Есть лимит бюджета, индикатор контекста и автосжатие.
 - **Лимиты пережидает сам.** Когда провайдер просит подождать, nyxar показывает обратный отсчет и повторяет запрос. `esc` прерывает ожидание.
@@ -138,6 +138,7 @@ palette = "traffic"            # traffic | neon | acid | amber | classic | soft
 budget_usd = 5.0
 temperature = 0.7              # от 0 до 2; Claude ее не принимает
 allow_commands = ["cargo test", "git status"]
+allow_folders = ["../shared"]   # папки вне проекта, о которых не нужно спрашивать
 fallback_provider = "openrouter"
 fallback_model = "anthropic/claude-sonnet-5-5"
 small_model = "claude-haiku-5-5"   # для названий сессий
@@ -167,6 +168,8 @@ post_tool = ["cargo fmt"]
 
 О новых версиях nyxar узнает у GitHub при запуске и потом раз в час. В запросе нет ничего, кроме версии самого nyxar, и без команды `/update` ничего не ставится. Проверка отключается в `f2`.
 
+Команда из `allow_commands` проходит без вопроса, только если она одна: с `&`, `|`, `;`, скобками, перенаправлением или переносом строки nyxar все равно спросит. Песочницы нет: разрешенная команда работает с вашими правами и видит те же файлы, что и вы. В режиме bypass (auto-accept) вопросов нет совсем.
+
 Переменная `NYXAR_HOME` задает папку, где лежат и конфиг, и сессии.
 
 Инструкции для проекта nyxar берет из `NYXAR.md` или `AGENTS.md` (на пути от корня репозитория до текущей папки) и из глобального `NYXAR.md` в папке конфига.
@@ -177,7 +180,7 @@ post_tool = ["cargo fmt"]
 
 - Works with Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible endpoint. Switch models live with `/model`.
 - API keys live in the system keychain.
-- Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain.
+- Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain. Files outside the project folder always need your approval, even to be read. There is no sandbox: an approved command runs with your own rights.
 - Local SQLite sessions with search, fork and `nyxar -c`. `/rewind` restores both files and conversation.
 - Live token and cost tracking, budget limit, context meter, auto-compact.
 - Waits out rate limits with a countdown and tries again.
