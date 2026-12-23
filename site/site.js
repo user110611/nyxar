@@ -67,7 +67,7 @@ function glide(box, chosen) {
 }
 for (const box of $$('.links')) glide(box, 'a[aria-current]')
 for (const box of $$('.tabs, .os')) glide(box, '[aria-selected=true]')
-for (const box of $$('.moods, .acts')) glide(box, '[aria-pressed=true]')
+for (const box of $$('.moods')) glide(box, '[aria-pressed=true]')
 for (const box of $$('.seg, .dots')) glide(box, 'label:has(input:checked)')
 
 /* ---- Yux ---- */
@@ -94,10 +94,9 @@ function drawYux(g, frame, x, y, w, h, ink, mask) {
 }
 
 // His frames are eleven a second. Between them every cell fades to its next color.
-const RGB = BODY.map(c => (c ? [0, 2, 4].map(i => parseInt(c.slice(i, i + 2), 16)) : null))
 class Bat {
   constructor(canvas, base) {
-    Object.assign(this, { canvas, base, act: null, since: performance.now(), look: null, drawn: -1, cells: new Float32Array(19 * 8 * 4), signs: new Map(), last: 0 })
+    Object.assign(this, { canvas, base, act: null, since: performance.now(), look: null, drawn: -1 })
     this.g = canvas.getContext('2d')
     const loop = t => { this.draw(t); if (this.on) this.raf = requestAnimationFrame(loop) }
     yuxFilm.then(film => { this.film = film; this.draw(performance.now()) }, () => {})
@@ -110,42 +109,18 @@ class Bat {
     if (this.act && t > this.act.until) { this.act = null; this.since = t }
     const mood = this.act?.mood ?? this.base, list = this.film.moods[mood]
     const n = mood === 'idle' && this.look !== null ? this.film.moods.look[this.look] : list[still.matches ? 0 : Math.floor(Math.max(0, t - this.since) / 90) % list.length]
-    if (n !== this.drawn) {
-      this.drawn = n
-      const [px, ...signs] = this.film.frames[n].split(' ')
-      this.px = px
-      this.now = new Set(signs)
-      for (const c of signs) if (!this.signs.has(c)) this.signs.set(c, 0)
-      this.moving = true
-    }
-    if (!this.moving) { this.last = t; return }
-    const k = this.on ? part(Math.min(60, t - this.last), 42) : 1, { g, cells } = this
-    this.last = t
-    let left = 0
+    if (n === this.drawn) return
+    this.drawn = n
+    // Pixels change at once, frame by frame, as they do in a terminal.
+    const { g } = this, [px, ...signs] = this.film.frames[n].split(' ')
     g.clearRect(0, 0, 152, 64)
-    for (let i = 0; i < this.px.length; i++) {
-      const to = RGB[KIND.indexOf(this.px[i])], at = i * 4
-      if (to) for (let c = 0; c < 3; c++) cells[at + c] += (to[c] - cells[at + c]) * (cells[at + 3] < .02 ? 1 : k)
-      const da = (to ? 1 : 0) - cells[at + 3]
-      cells[at + 3] += Math.abs(da) < .01 ? da : da * k
-      left = Math.max(left, Math.abs(da), to ? Math.abs(to[0] - cells[at]) / 255 : 0)
-      if (cells[at + 3] <= 0) continue
-      g.fillStyle = `rgb(${cells[at] | 0} ${cells[at + 1] | 0} ${cells[at + 2] | 0} / ${cells[at + 3]})`
-      g.fillRect(i % 19 * 8, Math.floor(i / 19) * 8, 8, 8)
+    for (let i = 0; i < px.length; i++) {
+      const color = BODY[KIND.indexOf(px[i])]
+      if (color) { g.fillStyle = '#' + color; g.fillRect(i % 19 * 8, Math.floor(i / 19) * 8, 8, 8) }
     }
     g.font = '700 15px Mono, monospace'
     g.fillStyle = '#' + BODY[2]
-    for (const [sign, a] of this.signs) {
-      const d = (this.now.has(sign) ? 1 : 0) - a, next = a + d * k
-      left = Math.max(left, Math.abs(d))
-      if (next < .02 && !this.now.has(sign)) { this.signs.delete(sign); continue }
-      this.signs.set(sign, next)
-      const [x, y, c] = sign.split(',')
-      g.globalAlpha = next
-      g.fillText(c, x * 8, y * 16 + 12.8)
-      g.globalAlpha = 1
-    }
-    this.moving = left > .01
+    for (const sign of signs) { const [x, y, c] = sign.split(','); g.fillText(c, x * 8, y * 16 + 12.8) }
   }
 }
 
@@ -293,13 +268,13 @@ class Screen {
   // The next frame is drawn aside, and every row of the picture fades to it.
   // crop: the part of the frame to show, as column, row, width and height.
   constructor(term, crop) {
-    Object.assign(this, { term, crop, canvas: $('canvas', term), next: document.createElement('canvas'), rows: [], due: new Map(), since: 0, mood: '' })
+    Object.assign(this, { term, crop, canvas: $('canvas', term), next: document.createElement('canvas'), rows: [], text: [], due: new Map(), since: 0, mood: '' })
     this.g = this.next.getContext('2d')
     this.out = this.canvas.getContext('2d')
     new ResizeObserver(() => { if (this.film) { this.fit(); this.show(this.state) } }).observe(term)
   }
   get narrow() { return this.term.clientWidth < 680 }
-  use(film) { this.film = film; this.rows = []; this.fit() }
+  use(film) { this.film = film; this.rows = []; this.was = null; this.slip = null; this.fit() }
   fit() {
     const { crop } = this, [, , w, h] = crop ?? [0, 0, this.film.w, this.film.h], dpr = Math.min(devicePixelRatio || 1, 3)
     const css = getComputedStyle(this.term), shot = this.term.matches('[data-live]') && $('.shot', this.term), room = shot ? shot.getBoundingClientRect().width : this.term.clientWidth - parseFloat(css.paddingLeft) * 2
@@ -315,6 +290,7 @@ class Screen {
     this.canvas.style.height = this.ch * h / dpr + 'px'
     if (!shot) this.term.style.setProperty('--ratio', `${this.term.clientWidth} / ${this.ch * h / dpr + parseFloat(css.paddingTop) * 2}`)
     this.rows = []
+    this.slip = null
     this.due.clear()
     this.sharp = !!this.shown
   }
@@ -326,6 +302,8 @@ class Screen {
     const ink = s.n ?? 0
     if (ink !== this.ink) { this.ink = ink; this.rows = [] }
     this.term.classList.toggle('light', film.inks[ink][0] === 'ffffff')
+    this.roll(this.was, s, y0, rows)
+    this.was = s
     const pet = s.p?.join()
     for (let y = y0; y < y0 + rows; y++) {
       const r = s.r[y], near = p => p && y >= p[1] && y < p[1] + 4
@@ -334,7 +312,12 @@ class Screen {
       if (this.rows[y] === key) continue
       this.rows[y] = key
       this.row(film.rows[r], y, cursor)
-      this.fade(y - y0, (y - y0) * wave)
+      // A spinner, a counter or a typed letter changes at once, a new line comes in softly.
+      const text = film.rows[r].filter((_, i) => i % 2).join(''), old = this.text[y] ?? ''
+      let other = 0
+      for (let i = 0; i < Math.max(text.length, old.length); i++) if ((text[i] ?? ' ') !== (old[i] ?? ' ')) other++
+      this.text[y] = text
+      other && other < 7 && !wave ? this.put(y - y0) : this.fade(y - y0, (y - y0) * wave)
     }
     if (s.p?.[3] !== this.mood) { this.mood = s.p?.[3]; this.since = performance.now() }
     this.pet = pet
@@ -344,19 +327,68 @@ class Screen {
     this.shown = true
     this.term.classList.add('live', 'on')
   }
+  // The text has moved up: find the rows that only changed their place, they will slide there.
+  roll(was, s, y0, rows) {
+    if (!was || was === s || still.matches || this.sharp || (was.n ?? 0) !== (s.n ?? 0)) return
+    const { film, ch, next } = this
+    film.empty ??= film.rows.map(r => !r.filter((_, i) => i % 2).join('').trim())
+    // Yux keeps his place, so nothing slides under him.
+    const end = Math.min(y0 + rows, s.p?.[1] ?? 99, was.p?.[1] ?? 99)
+    let best = null
+    for (let d = 1; d <= 14; d++) for (let y = y0; y + d < end; y++) {
+      const top = y
+      let found = 0
+      while (y + d < end && s.r[y] === was.r[y + d]) { if (!film.empty[s.r[y]] && s.r[y] !== was.r[y]) found++; y++ }
+      if (found > (best?.found ?? 1)) best = { found, d, top: top - y0, end: y + d - y0 }
+    }
+    if (!best) return
+    if (this.slip) this.settle()
+    const gone = Object.assign(document.createElement('canvas'), { width: next.width, height: best.d * ch })
+    gone.getContext('2d').drawImage(this.canvas, 0, -best.top * ch)
+    this.slip = { ...best, gone, from: performance.now() }
+    for (let y = best.top; y < best.end; y++) this.due.delete(y)
+    this.wake()
+  }
+  settle() {
+    const { slip, out, next, ch } = this, at = [0, slip.top * ch, next.width, (slip.end - slip.top) * ch]
+    this.slip = null
+    out.clearRect(...at)
+    out.drawImage(next, ...at, ...at)
+  }
+  slide(t) {
+    const { slip, out, next, ch } = this, p = clamp((t - slip.from) / 380, 0, 1)
+    if (p === 1) return this.settle()
+    const { top, end, d, gone } = slip, w = next.width, left = Math.round(d * ch * (1 - p) ** 3)
+    out.clearRect(0, top * ch, w, (end - top) * ch)
+    // Above, the rows that leave, below them everything that comes after.
+    if (left) out.drawImage(gone, 0, d * ch - left, w, left, 0, top * ch, w, left)
+    out.drawImage(next, 0, top * ch, w, (end - top) * ch - left, 0, top * ch + left, w, (end - top) * ch - left)
+  }
+  put(y, x = 0, w = this.next.width) {
+    if (this.slip && y >= this.slip.top && y < this.slip.end) return
+    const at = [x, y * this.ch, w, this.ch]
+    this.out.clearRect(...at)
+    this.out.drawImage(this.next, ...at, ...at)
+  }
+  // Yux is never blended: his cells are copied as they are.
+  pin() {
+    const at = this.film.states[this.state].p, [x0, y0, , rows] = this.crop ?? [0, 0, 0, this.film.h]
+    if (at) for (let y = at[1] - y0; y < at[1] - y0 + 4; y++) if (y >= 0 && y < rows) this.put(y, (at[0] - x0) * this.cw, 19 * this.cw)
+  }
+  wake() { if (!this.raf) { this.last = performance.now(); this.raf = requestAnimationFrame(t => this.blend(t)) } }
   fade(y, wait = 0) {
-    const { out, next, ch } = this, w = next.width
-    if (still.matches || this.sharp) { out.clearRect(0, y * ch, w, ch); out.drawImage(next, 0, y * ch, w, ch, 0, y * ch, w, ch); return }
+    if (this.slip && y >= this.slip.top && y < this.slip.end) return
+    if (still.matches || this.sharp) return this.put(y)
     const now = performance.now(), was = this.due.get(y)
     this.due.set(y, { from: was && was.from < now ? was.from : now + wait, to: now + wait + 420 })
-    if (!this.raf) { this.last = now; this.raf = requestAnimationFrame(t => this.blend(t)) }
+    this.wake()
   }
   blend(t) {
-    const { out, next, ch } = this, w = next.width, k = part(Math.min(50, Math.max(4, t - this.last)), 62)
+    const { out, next, ch } = this, k = part(Math.min(50, Math.max(4, t - this.last)), 62)
     this.last = t
     for (const [y, { from, to }] of this.due) {
       if (t < from) continue
-      const done = t >= to, at = [0, y * ch, w, ch]
+      const done = t >= to, at = [0, y * ch, next.width, ch]
       // What was there loses as much light as the new picture gets.
       out.globalCompositeOperation = 'destination-out'
       out.globalAlpha = done ? 1 : k
@@ -366,7 +398,10 @@ class Screen {
       if (done) this.due.delete(y)
     }
     out.globalAlpha = 1
-    this.raf = this.due.size ? requestAnimationFrame(t => this.blend(t)) : 0
+    out.globalCompositeOperation = 'source-over'
+    if (this.slip) this.slide(t)
+    this.pin()
+    this.raf = this.due.size || this.slip ? requestAnimationFrame(t => this.blend(t)) : 0
   }
   row(row, y, cursor) {
     const { g, cw, ch, film } = this, [back, body] = film.inks[this.ink]
@@ -408,8 +443,7 @@ class Screen {
       for (let i = 0; i < mask.length; i++) if (mask[i] === '#') g.clearRect((at[0] + i % 19) * cw, (at[1] + Math.floor(i / 19)) * ch, cw, ch)
       g.font = `700 ${cw / .6}px Mono, monospace`
       drawYux(g, yux.frames[n], at[0] * cw, at[1] * ch, cw, ch / 2, this.film.inks[this.ink], mask)
-      const [, y0, , rows] = this.crop ?? [0, 0, 0, this.film.h]
-      for (let y = at[1] - y0; y < at[1] - y0 + 4; y++) if (y >= 0 && y < rows && !(this.due.get(y)?.from > performance.now())) this.fade(y)
+      this.pin()
     }, () => {})
   }
 }
@@ -646,7 +680,8 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
 {
   const field = $('[data-field]'), canvas = $('[data-hero-bat]'), score = $('[data-score]'), buttons = $$('[data-mood]')
   const bat = new Bat(canvas, 'idle')
-  let W = 0, H = 0, size = 190, raf = 0, last = 0, lead = null, count = 0, on = false, placed = false
+  let W = 0, H = 0, size = 190, raf = 0, last = 0, lead = null, led = false, count = 0, on = false, placed = false
+  const held = new Set()
   const at = { x: 0, y: 0 }
   const flies = Array.from({ length: 6 }, () => {
     const el = Object.assign(document.createElement('i'), { className: 'fly' })
@@ -675,9 +710,9 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
   }
   const speed = { x: 0, y: 0 }
   const paint = t => {
-    // He floats a little even when he has nowhere to go, and leans into a turn.
+    // He floats a little even when he has nowhere to go.
     const x = at.x, y = at.y + (still.matches ? 0 : Math.sin(t / 820) * 5)
-    canvas.style.transform = `translate(${x - size / 2}px, ${y - size * 8 / 38}px) rotate(${clamp(speed.x * .016, -14, 14)}deg)`
+    canvas.style.transform = `translate(${x - size / 2}px, ${y - size * 8 / 38}px)`
     field.style.setProperty('--x', x + 'px')
     field.style.setProperty('--y', y + 'px')
     for (const f of flies) f.el.style.transform = `translate(${f.x + Math.sin(t / 900 * f.v + f.a) * 16}px, ${f.y + Math.cos(t / 700 * f.v + f.a) * 12}px) scale(${(.8 + .3 * Math.sin(t / 380 + f.a)) * (f.born ? ease(clamp((t - f.born) / 900, 0, 1)) : 1)})`
@@ -693,7 +728,11 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
     const dt = Math.min(.034, (t - last) / 1000)
     last = t
     // A spring without a swing: he starts gently and stops gently.
-    const to = lead ?? home(), w = 6.5
+    if (held.size) {
+      const go = (a, b) => (held.has(a) ? 1 : 0) - (held.has(b) ? 1 : 0), dx = go('right', 'left'), dy = go('down', 'up'), far = Math.hypot(dx, dy) || 1
+      lead = inside((lead ?? at).x + dx / far * 620 * dt, (lead ?? at).y + dy / far * 620 * dt)
+    }
+    const to = lead ?? home(), w = 11
     for (const c of ['x', 'y']) {
       speed[c] += (w * w * (to[c] - at[c]) - 2 * w * speed[c]) * dt
       at[c] += speed[c] * dt
@@ -711,15 +750,33 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
     paint(t)
     if (on) raf = requestAnimationFrame(step)
   }
+  // The whole of him stays in the box, wherever the pointer is.
+  const inside = (x, y) => ({ x: clamp(x, size / 2, W - size / 2), y: clamp(y, size * .22 + 6, H - size * .22 - 6) })
+  const free = () => { if (bat.mine) { bat.mine = false; bat.set('idle'); buttons.forEach(b => b.setAttribute('aria-pressed', false)) } }
+  const jump = () => { if (still.matches && lead) { Object.assign(at, lead); step(performance.now()) } }
   const follow = e => {
     const r = field.getBoundingClientRect()
-    lead = { x: clamp(e.clientX - r.left, 30, W - 30), y: clamp(e.clientY - r.top, 30, H - 50) }
-    if (bat.mine) { bat.mine = false; buttons.forEach(b => b.setAttribute('aria-pressed', false)) }
-    if (still.matches) { Object.assign(at, lead); step(performance.now()) }
+    lead = inside(e.clientX - r.left, e.clientY - r.top)
+    jump()
   }
-  field.addEventListener('pointerdown', follow)
-  field.addEventListener('pointermove', follow)
-  field.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') lead = null })
+  // Once he has been picked up he follows across the whole window, the frame is no obstacle.
+  const take = e => { led = true; free(); follow(e) }
+  field.addEventListener('pointerdown', take)
+  field.addEventListener('pointerenter', take)
+  addEventListener('pointermove', e => { if (led && (on || still.matches)) follow(e) }, { passive: true })
+  const ways = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down' }
+  field.addEventListener('keydown', e => {
+    const way = ways[e.code]
+    if (!way || e.ctrlKey || e.metaKey || e.altKey) return
+    e.preventDefault()
+    led = false
+    free()
+    held.add(way)
+    if (still.matches) { const n = 40; lead = inside(at.x + (way === 'right') * n - (way === 'left') * n, at.y + (way === 'down') * n - (way === 'up') * n); held.clear(); jump() }
+  })
+  addEventListener('keyup', e => held.delete(ways[e.code]))
+  addEventListener('blur', () => held.clear())
+  field.addEventListener('blur', () => held.clear())
   buttons.forEach(b => b.addEventListener('click', () => {
     lead = null
     bat.mine = true
@@ -730,46 +787,6 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
   new ResizeObserver(measure).observe(field)
   measure()
   seen(field, v => { on = v && !still.matches; cancelAnimationFrame(raf); if (on) { last = performance.now(); raf = requestAnimationFrame(step) } })
-}
-
-/* ---- Keyboard ---- */
-
-{
-  const acts = $$('[data-act]'), caps = $$('[data-key]'), out = $('[data-act-text]')
-  const combos = D.keys.map(([k]) => k.split('+'))
-  const show = i => {
-    acts.forEach((b, n) => b.setAttribute('aria-pressed', n === i))
-    // One of two equal keys is enough: the first shift, ctrl or alt.
-    const rest = new Set(combos[i])
-    caps.forEach(c => { const hit = rest.delete(c.dataset.key); c.classList.toggle('on', hit) })
-    const [combo, name, why] = D.keys[i], b = document.createElement('b')
-    b.textContent = combo.replaceAll('+', ' + ').replace('shift + 2', '@').replace('shift + 1', '!') + '  '
-    const put = () => out.replaceChildren(b, `${name}. ${why}`)
-    out.childNodes.length ? swap(out, put) : put()
-  }
-  let at = 0
-  acts.forEach((b, i) => b.addEventListener('click', () => show(at = i)))
-  caps.forEach(c => {
-    const mine = combos.flatMap((k, i) => (k.includes(c.dataset.key) ? [i] : []))
-    if (!mine.length) { c.disabled = true; return }
-    c.classList.add('has')
-    c.tabIndex = 0
-    c.addEventListener('click', () => { const n = mine.indexOf(at); show(at = mine[(n + 1) % mine.length]) })
-  })
-  show(0)
-  // Light runs over the board once when it comes into sight.
-  if (!still.matches) {
-    const board = $('.board'), eye = new IntersectionObserver(es => {
-      if (!es.at(-1).isIntersecting) return
-      eye.disconnect()
-      const r = board.getBoundingClientRect()
-      for (const c of caps) {
-        const k = c.getBoundingClientRect()
-        setTimeout(() => { c.classList.add('wave'); setTimeout(() => c.classList.remove('wave'), 950) }, 350 + (k.left - r.left + (k.top - r.top) * .7) / r.width * 1100)
-      }
-    }, { threshold: .4 })
-    eye.observe(board)
-  }
 }
 
 /* ---- Config file ---- */
@@ -843,7 +860,7 @@ function fly(from, to, ms) {
     const x = start.left + (b.left - start.left) * k, width = start.width + (b.width - start.width) * k
     const y = start.top + (b.top - start.top) * k - Math.sin(p * Math.PI) * Math.min(90, far * .16)
     mine.now = { left: x, top: y, width }
-    flyer.style.transform = `translate(${x}px, ${y}px) scale(${width / 152}) rotate(${Math.sin(p * Math.PI) * clamp((b.left - start.left) / 60, -10, 10)}deg)`
+    flyer.style.transform = `translate(${x}px, ${y}px) scale(${width / 152})`
     if (p < 1) { mine.raf = requestAnimationFrame(step); return }
     flight = null
     to.classList.remove('away')
@@ -858,25 +875,53 @@ const move = to => {
   home = to
   if (!still.matches) yuxFilm.then(() => { if (home === to) fly(from, to) }, () => {})
 }
-const say = (words, ms, next = true) => {
-  const put = () => { tipText.textContent = words; $('[data-tip-next]').hidden = !next }
+const guide = bats.find(x => x.canvas === nest.dock).bat
+const say = (words, ms, mood) => {
+  const put = () => { tipText.textContent = words }
   tip.hidden ? put() : swap(tipText, put)
   tip.hidden = false
+  if (mood) guide.set(mood)
   clearTimeout(tipTimer)
-  tipTimer = setTimeout(() => { tip.hidden = true }, ms)
+  tipTimer = setTimeout(() => { hush(); speak() }, ms)
 }
-// Where there is something to press under him, he stays away unless the margin has room for him.
-const busy = ['demo', 'themes', 'keys', 'config']
-const petted = () => say(D.yux.love[loves++ % D.yux.love.length], 5000)
+const hush = () => { tip.hidden = true; clearTimeout(tipTimer); guide.set('idle') }
+
+/* He talks about what is being read: whatever lies on the middle line of the window, or under the pointer. */
+const MOOD = { demo: 'talk', diff: 'write', ask: 'ask', model: 'think', limit: 'limit', attach: 'read', rewind: 'swing', plan: 'work', more: 'talk', themes: 'dance', config: 'write', install: 'done' }
+const talks = $$('[data-say]'), told = new Set()
+let about = null, over = null, pause = 0
+const topic = () => {
+  const line = innerHeight * .52
+  const near = talks.filter(el => { const r = el.getBoundingClientRect(); return r.top <= line && r.bottom >= line })
+  if (near.includes(over)) return over
+  if (near.includes(about) && !tip.hidden) return about
+  return near.find(el => !told.has(el)) ?? (near.includes(about) ? about : near[0])
+}
+function speak() {
+  clearTimeout(pause)
+  if (about && topic() !== about && !tip.hidden) hush()
+  // He waits until the reader stops, and until he has landed.
+  pause = setTimeout(() => {
+    if (dock.hidden || store.get('quiet')) return
+    if (flight) return speak()
+    const el = topic()
+    if (el === about) return
+    about = el ?? null
+    if (!el) return
+    told.add(el)
+    say(D.yux.tips[el.dataset.say], 6500, MOOD[el.dataset.say])
+  }, 320)
+}
+for (const el of talks) el.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse' && el.matches('.tile')) { over = el; speak() } })
+for (const el of talks) el.addEventListener('pointerleave', () => { if (over === el) over = null })
+const petted = () => { store.set('quiet', ''); say(D.yux.love[loves++ % D.yux.love.length], 3500) }
 function arrive(sec) {
   here = sec
   const id = sec.dataset.sec
   for (const a of $$('a', links)) a.getAttribute('href') === '#' + id ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current')
-  dock.hidden = 'yux' in sec.dataset || (innerWidth < 1370 && busy.includes(id))
-  tip.hidden = true
-  move(nest[id] ?? (dock.hidden ? null : nest.dock))
-  // On a phone he speaks only when asked, there is no room to spare.
-  if (!dock.hidden && D.yux.tips[id] && !store.get('quiet') && !store.get('tip-' + id) && innerWidth > 860 && id !== 'demo' && id !== 'themes') { store.set('tip-' + id, 1); say(D.yux.tips[id], 4500) }
+  dock.hidden = 'yux' in sec.dataset
+  if (dock.hidden) { hush(); about = null }
+  move(nest[id] ?? nest.dock)
 }
 const current = () => {
   const line = innerHeight * .45
@@ -885,13 +930,13 @@ const current = () => {
   // On a tall screen the footer never gets up to the line.
   const sec = read > .998 ? secs.at(-1) : secs.findLast(s => s.getBoundingClientRect().top <= line) ?? secs[0]
   if (sec !== here) arrive(sec)
+  speak()
 }
 let queued = false
 addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; current() }) } }, { passive: true })
 addEventListener('resize', () => { arrive(here); current() })
 current()
-$('[data-tip-next]').addEventListener('click', () => { const next = secs[secs.indexOf(here) + 1]; if (next) next.scrollIntoView() })
-$('[data-tip-close]').addEventListener('click', () => { tip.hidden = true; store.set('quiet', 1) })
+$('[data-tip-close]').addEventListener('click', () => { hush(); store.set('quiet', 1) })
 
 /* ---- Coming into sight ---- */
 
@@ -909,6 +954,8 @@ if (!still.matches) {
 
   // The windows lie back and stand up as they come closer.
   const tilts = $$('[data-tilt]').map(el => ({ el, at: null }))
+  // A question lights up as it comes into the window, its answer follows, and the line beside them shows how much of the picture has gone by.
+  const asked = $$('[data-beside]').map(row => ({ row, list: $('.asked', row), gone: 0, qa: $$('.qa', row).map(el => ({ el, at: 0 })) }))
   let raf = 0, last = 0
   const lean = t => {
     const k = part(Math.min(50, t - last), 110)
@@ -921,6 +968,21 @@ if (!still.matches) {
       if (Math.abs(to - x.at) < .002) x.at = to; else busy = true
       x.el.style.transform = x.at ? `perspective(1600px) rotateX(${x.at * 14}deg) scale(${1 - x.at * .05})` : ''
     }
+    for (const x of asked) {
+      const r = x.row.getBoundingClientRect(), side = innerWidth > 1180
+      if (r.top > innerHeight * 1.3 || r.bottom < -innerHeight * .3) continue
+      const gone = side ? clamp((innerHeight * .62 - r.top) / r.height, 0, 1) : 1
+      x.gone += (gone - x.gone) * k
+      if (Math.abs(gone - x.gone) > .001) busy = true
+      x.list.style.setProperty('--gone', x.gone)
+      for (const q of x.qa) {
+        const to = clamp((innerHeight * .96 - q.el.getBoundingClientRect().top) / (innerHeight * .36), 0, 1)
+        q.at += (to - q.at) * k
+        if (Math.abs(to - q.at) < .002) q.at = to; else busy = true
+        q.el.style.setProperty('--q', clamp(q.at * 1.7, 0, 1))
+        q.el.style.setProperty('--a', clamp(q.at * 1.8 - .8, 0, 1))
+      }
+    }
     raf = busy ? requestAnimationFrame(lean) : 0
   }
   const wake = () => { if (!raf) { last = performance.now(); raf = requestAnimationFrame(lean) } }
@@ -928,16 +990,3 @@ if (!still.matches) {
   addEventListener('resize', wake)
   wake()
 }
-
-// Questions open and close at the pace of the eye.
-for (const el of $$('details')) $('summary', el).addEventListener('click', e => {
-  if (still.matches) return
-  e.preventDefault()
-  const from = el.offsetHeight, shut = el.open && !el.classList.contains('shut')
-  el.going?.cancel()
-  el.classList.toggle('shut', shut)
-  el.open = true
-  const to = shut ? $('summary', el).offsetHeight + el.offsetHeight - el.clientHeight : el.offsetHeight
-  const going = el.going = el.animate([{ height: from + 'px' }, { height: to + 'px' }], { duration: 460, easing: EASE })
-  going.finished.then(() => { if (shut) { el.open = false; el.classList.remove('shut') } }, () => {})
-})

@@ -120,14 +120,6 @@ const install = (t, id) => `
   </div>
 </div>`
 
-const KEYS = [
-  'esc f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12',
-  '` 1 2 3 4 5 6 7 8 9 0 - = back',
-  'tab q w e r t y u i o p [ ] \\',
-  "caps a s d f g h j k l ; ' enter",
-  'shift z x c v b n m , . / shift',
-  'ctrl alt space alt ctrl',
-]
 const PALETTES = { traffic: ['00d84a', 'ffd000', 'ff3b30'], neon: ['00ff66', 'ffea00', 'ff1f44'], acid: ['a6ff00', 'fff200', 'ff2e88'], amber: ['1fe07a', 'ff9f0a', 'ff3347'], classic: ['00ff00', 'ffff00', 'ff0000'], soft: ['6ec87d', 'e6be55', 'f26969'] }
 const PROVIDERS = {
   anthropic: ['Anthropic', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'],
@@ -152,7 +144,7 @@ const page = (t, path) => {
   const data = {
     copy: t.copy, copied: t.copied, copyFailed: t.copyFailed,
     demo: { play: d.play, pause: d.pause, focus: d.focus, focused: d.focused, failed: d.failed, keys: d.keys, names: d.names, notes: Object.fromEntries(SCENES.map(s => [s, d.scenes[s].notes])) },
-    yux: { love: t.yux.love, tips: t.yux.tips }, keys: t.keys.list,
+    yux: { love: t.yux.love, tips: t.yux.tips },
     films: Object.fromEntries([...SCENES, 'themes'].map(s => [s, ['wide', 'narrow'].map(w => a(`film/${t.lang}-${w}/${s}.json`))])),
     providers: PROVIDERS, yuxFile: a('yux.json'),
     lives: Object.fromEntries(Object.keys(lives).map(id => [id, live(t, id)])),
@@ -162,7 +154,7 @@ const page = (t, path) => {
       '@context': 'https://schema.org', '@type': 'SoftwareApplication', name: 'Nyxar CLI', alternateName: ['nyxar', 'Nyxar'],
       description: t.description, url, image: SITE + 'og.png', softwareVersion: version,
       applicationCategory: 'DeveloperApplication', operatingSystem: 'Windows, macOS, Linux',
-      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, license: 'https://opensource.org/licenses/MIT',
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, license: `${REPO}/blob/main/LICENSE`,
       downloadUrl: `${REPO}/releases/latest`, sameAs: [REPO], inLanguage: t.lang,
     },
     {
@@ -170,11 +162,16 @@ const page = (t, path) => {
       mainEntity: t.faq.list.map(([q, x]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: x } })),
     },
   ]
-  const links = ['demo', 'features', 'themes', 'yux', 'keys', 'config']
-  const tile = id => `<article class="tile ${id}" data-rise>
+  const links = ['demo', 'features', 'themes', 'yux', 'config']
+  const tile = id => `<article class="tile ${id}" data-say="${id}" data-rise>
       <div class="about"><h3>${t.features.list[id][0]}</h3><p>${t.features.list[id][1]}</p><a href="#demo" data-open="${stills[id][0]}">${t.features.open}</a></div>
       <div class="view"><div class="reel" data-live="${id}">${still(t, id)}</div></div>
     </article>`
+  // Questions stand beside the picture they are about and come along with the scrolling.
+  const beside = (side, asked, body) => `<div class="beside ${side}" data-beside>
+      <div class="main">${body}</div>
+      <aside><div class="asked">${asked.map(i => `<div class="qa"><h3>${t.faq.list[i][0].replace(/\S+-\S+/g, '<span class="whole">$&</span>')}</h3><p>${t.faq.list[i][1]}</p></div>`).join('')}</div></aside>
+    </div>`
   const head = (title, intro) => `<div class="head"><h2 data-lit>${title}</h2>${intro ? `<p class="intro" data-rise>${intro}</p>` : ''}</div>`
   const radio = (name, value, text, on) => `<label><input type="radio" name="${name}" value="${value}"${on ? ' checked' : ''}><span>${text}</span></label>`
   const swatch = p => PALETTES[p].map(c => `<i style="background:#${c}"></i>`).join('')
@@ -235,10 +232,10 @@ const page = (t, path) => {
   </div>
 </section>
 
-<section class="demo" id="demo" data-sec="demo">
+<section class="demo" id="demo" data-sec="demo" data-say="demo">
   <div class="wrap">
     ${head(d.title, d.intro)}
-    <div class="player" data-player>
+    ${beside('right', [0, 5], `<div class="player" data-player>
       <div class="tabs" role="tablist" aria-label="${d.screen}">${SCENES.map((s, i) => `<button role="tab" id="tab-${s}" aria-controls="screen" aria-selected="${!i}" tabindex="${i ? -1 : 0}" data-scene="${s}">${d.scenes[s].tab}</button>`).join('')}</div>
       <div class="window" data-tilt>
         <div class="term" id="screen" role="tabpanel" aria-labelledby="tab-fix" tabindex="0" data-term><canvas data-screen role="img" aria-label="${d.screen}"></canvas>${picture(film(t.lang, 'fix'), film(t.lang, 'fix').states[0], [0, 0, 108, 30], d.screen)}</div>
@@ -254,23 +251,22 @@ const page = (t, path) => {
         </div>
       </div>
       <p class="hint" data-hint>${d.focus}</p>
-    </div>
+    </div>`)}
   </div>
 </section>
 
 <section class="features" id="features" data-sec="features">
   <div class="wrap">
     ${head(t.features.title)}
-    <div class="tiles">
-    ${Object.keys(stills).map(tile).join('\n    ')}
-    </div>
-    <dl>
+    ${beside('left', [2], `<div class="tiles">${['diff', 'ask', 'model', 'limit'].map(tile).join('\n    ')}</div>`)}
+    ${beside('right', [3], `<div class="tiles">${['attach', 'rewind', 'plan'].map(tile).join('\n    ')}</div>`)}
+    <dl data-say="more">
       ${t.features.more.map(([k, v]) => `<div data-rise><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('\n      ')}
     </dl>
   </div>
 </section>
 
-<section class="themes" id="themes" data-sec="themes">
+<section class="themes" id="themes" data-sec="themes" data-say="themes">
   <div class="wrap">
     ${head(t.themes.title, t.themes.intro)}
     <form class="stage" data-themes>
@@ -278,7 +274,7 @@ const page = (t, path) => {
         <fieldset class="seg"><legend>${t.themes.theme}</legend>${radio('look', 'dark', t.themes.dark, true)}${radio('look', 'light', t.themes.light)}</fieldset>
         <fieldset class="dots"><legend>${t.themes.palette}</legend>${Object.keys(PALETTES).map((p, i) => radio('colors', p, `${swatch(p)}<b>${t.themes.palettes[p]}</b>`, !i)).join('')}</fieldset>
       </div>
-      <div class="window" data-tilt><div class="term"><canvas data-screen role="img" aria-label="${d.screen}"></canvas></div></div>
+      ${beside('left', [4], `<div class="window" data-tilt><div class="term"><canvas data-screen role="img" aria-label="${d.screen}"></canvas></div></div>`)}
     </form>
   </div>
 </section>
@@ -287,7 +283,7 @@ const page = (t, path) => {
   <div class="wrap">
     ${head(t.yux.title, t.yux.intro)}
     <div class="den" data-rise>
-      <div class="field" data-field role="img" aria-label="${t.yux.stage}">
+      <div class="field" data-field tabindex="0" role="application" aria-label="${t.yux.stage}">
         <canvas data-hero-bat width="152" height="64"></canvas>
         <p class="score">${t.yux.score} <b data-score>0</b></p>
       </div>
@@ -296,16 +292,7 @@ const page = (t, path) => {
   </div>
 </section>
 
-<section class="keys" id="keys" data-sec="keys">
-  <div class="wrap">
-    ${head(t.keys.title, t.keys.intro)}
-    <div class="acts" data-rise>${t.keys.list.map(([k, name], i) => `<button data-act="${i}" aria-pressed="${!i}">${esc(name)}</button>`).join('')}</div>
-    <div class="board" role="group" aria-label="${t.keys.board}" data-rise>${KEYS.map(r => `<div>${r.split(' ').map(k => `<button data-key="${esc(k)}" tabindex="-1"><span>${k === 'space' ? '' : k === 'back' ? '⌫' : esc(k)}</span></button>`).join('')}</div>`).join('')}</div>
-    <p class="act" data-act-text aria-live="polite"></p>
-  </div>
-</section>
-
-<section class="config" id="config" data-sec="config">
+<section class="config" id="config" data-sec="config" data-say="config">
   <div class="wrap">
     ${head(t.config.title, t.config.intro)}
     <div class="split">
@@ -326,25 +313,17 @@ const page = (t, path) => {
   </div>
 </section>
 
-<section class="setup" id="install" data-sec="install">
+<section class="setup" id="install" data-sec="install" data-say="install">
   <div class="wrap">
     ${head(t.install.title)}
-    <div data-rise>${install(t, 'b')}</div>
+    ${beside('right', [1], `<div data-rise>${install(t, 'b')}</div>
     <ol>
       ${t.install.steps.map(([k, v]) => `<li data-rise><b>${k}</b><p>${v}</p></li>`).join('\n      ')}
     </ol>
-    <p class="small">${t.install.files} <a href="${REPO}/releases/latest">${t.install.filesLink}</a>.</p>
+    <p class="small">${t.install.files} <a href="${REPO}/releases/latest">${t.install.filesLink}</a>.</p>`)}
   </div>
 </section>
 
-<section class="faq" id="faq" data-sec="faq">
-  <div class="wrap">
-    ${head(t.faq.title)}
-    <div>
-    ${t.faq.list.map(([q, x], i) => `<details data-rise${i ? '' : ' open'}><summary>${q}</summary><p>${x}</p></details>`).join('\n    ')}
-    </div>
-  </div>
-</section>
 </main>
 
 <footer data-hero data-sec="foot" data-yux>
@@ -362,7 +341,7 @@ const page = (t, path) => {
 </footer>
 
 <aside class="dock" data-dock hidden>
-  <div class="tip" data-tip hidden><p data-tip-text></p><button data-tip-next>${t.yux.next}</button><button class="x" data-tip-close aria-label="${t.yux.close}"></button></div>
+  <div class="tip" data-tip hidden><p data-tip-text></p><button class="x" data-tip-close aria-label="${t.yux.close}"></button></div>
   <button class="bat" data-bat="idle" aria-label="${t.yux.pet}"><canvas width="152" height="64"></canvas></button>
 </aside>
 <script type="application/json" id="data">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>
