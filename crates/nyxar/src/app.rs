@@ -2778,6 +2778,7 @@ mod tests {
         saved.max_tokens.insert("only-this-session".into(), 4_096);
         saved.temperature = Some(0.5);
         saved.theme = "mono_light".into();
+        wait();
         saved.save_to(&path).unwrap();
         assert!(app.reread_config());
         assert!(!app.reread_config());
