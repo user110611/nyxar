@@ -77,15 +77,36 @@ const stills = {
   diff: ['fix', (s, t) => t.includes(' 14 + '), t => t.includes('Update('), 0, 8, 0, 66],
   ask: ['fix', s => s.p?.[3] === 'ask', t => t.includes('Bash  cargo test'), -1, 12, 3, 56],
   model: ['model', () => true, t => t.includes('╭'), 0, 17, 6, 92],
-  limit: ['limit', (s, t, n) => s.p?.[3] === 'limit' && n > 40, t => t.includes('⚠'), -3, 8, 0, 56],
+  limit: ['limit', (s, t, n) => s.p?.[3] === 'limit' && n > 40, t => t.includes('⚠'), -3, 8, 0, 60],
   attach: ['attach', (s, t) => t.includes('⇲'), t => t.includes('╭'), 0, 4, 0, 88],
   rewind: ['rewind', (s, t) => t.includes('⌕'), t => t.includes('╭'), 0, 8, 6, 82],
   plan: ['plan', (s, t) => t.includes('Bash(cargo test)') && t.includes('2/4'), t => t.includes('Cargo.toml'), 0, 9, 0, 52],
 }
-const still = (t, id) => {
+const place = (t, id) => {
   const [scene, frame, row, up, rows, x, cols] = stills[id], f = film(t.lang, scene)
-  const s = f.states.find((s, n) => frame(s, lines(f, s).join('\n'), n))
-  return picture(f, s, [x, lines(f, s).findIndex(row) + up, cols, rows], `Nyxar CLI: ${t.features.list[id][0]}`)
+  const n = f.states.findIndex((s, n) => frame(s, lines(f, s).join('\n'), n)), s = f.states[n]
+  return { f, s, n, scene, crop: [x, lines(f, s).findIndex(row) + up, cols, rows] }
+}
+const still = (t, id) => { const { f, s, crop } = place(t, id); return picture(f, s, crop, `Nyxar CLI: ${t.features.list[id][0]}`) }
+// The pictures come alive: keys to press from the still frame, or how many frames to play before and after it.
+const lives = {
+  diff: [16, 7], limit: [12, 26], attach: [16, 3], plan: [8, 22],
+  ask: ['down', 'down', 'up', 'up'], model: ['down', 'down', 'right', 'down', 'up', 'left', 'up', 'up'], rewind: ['down', 'down', 'up', 'up'],
+}
+const live = (t, id) => {
+  const { f, n, scene, crop } = place(t, id), plan = lives[id]
+  let reel
+  if (typeof plan[0] === 'string') {
+    let at = n
+    reel = [[n, 1400], ...plan.map(k => [at = f.states[at].k[k], 1000])].slice(0, -1)
+  } else {
+    const chain = []
+    for (let k = 0; k !== undefined && !chain.includes(k); k = f.states[k].a?.[0]) chain.push(k)
+    const at = chain.indexOf(n)
+    reel = chain.slice(Math.max(0, at - plan[0]), at + plan[1] + 1).map(k => [k, f.states[k].a?.[1] ?? 1000])
+    reel.at(-1)[1] = 3200
+  }
+  return { scene, crop, reel }
 }
 
 const install = (t, id) => `
@@ -133,7 +154,8 @@ const page = (t, path) => {
     demo: { play: d.play, pause: d.pause, focus: d.focus, focused: d.focused, failed: d.failed, keys: d.keys, names: d.names, notes: Object.fromEntries(SCENES.map(s => [s, d.scenes[s].notes])) },
     yux: { love: t.yux.love, tips: t.yux.tips }, keys: t.keys.list,
     films: Object.fromEntries([...SCENES, 'themes'].map(s => [s, ['wide', 'narrow'].map(w => a(`film/${t.lang}-${w}/${s}.json`))])),
-    providers: PROVIDERS, yuxFile: a('yux.json'), hatFile: a('yux-hat.json'),
+    providers: PROVIDERS, yuxFile: a('yux.json'),
+    lives: Object.fromEntries(Object.keys(lives).map(id => [id, live(t, id)])),
   }
   const ld = [
     {
@@ -149,10 +171,11 @@ const page = (t, path) => {
     },
   ]
   const links = ['demo', 'features', 'themes', 'yux', 'keys', 'config']
-  const tile = id => `<article class="tile ${id}">
-      <div class="view">${still(t, id)}</div>
-      <div class="about"><h3>${t.features.list[id][0]}</h3><p>${t.features.list[id][1]}</p><a href="#demo" data-open="${stills[id][0]}">${t.features.open}</a>${id === 'limit' ? '<canvas class="nap" data-bat="limit" width="152" height="64" aria-hidden="true"></canvas>' : ''}</div>
+  const tile = id => `<article class="tile ${id}" data-rise>
+      <div class="about"><h3>${t.features.list[id][0]}</h3><p>${t.features.list[id][1]}</p><a href="#demo" data-open="${stills[id][0]}">${t.features.open}</a></div>
+      <div class="view"><div class="reel" data-live="${id}">${still(t, id)}</div></div>
     </article>`
+  const head = (title, intro) => `<div class="head"><h2 data-lit>${title}</h2>${intro ? `<p class="intro" data-rise>${intro}</p>` : ''}</div>`
   const radio = (name, value, text, on) => `<label><input type="radio" name="${name}" value="${value}"${on ? ' checked' : ''}><span>${text}</span></label>`
   const swatch = p => PALETTES[p].map(c => `<i style="background:#${c}"></i>`).join('')
   const select = (name, list) => `<select name="${name}">${list.map(([v, x]) => `<option value="${v}">${x}</option>`).join('')}</select>`
@@ -177,7 +200,7 @@ const page = (t, path) => {
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#000000">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="dark">
 <!-- verification -->
 <link rel="icon" href="${a('icon.png')}" type="image/png">
 <link rel="preload" href="${up}fonts/geologica-${path ? 'latin' : 'cyrillic'}.woff2" as="font" type="font/woff2" crossorigin>
@@ -197,12 +220,15 @@ const page = (t, path) => {
 </header>
 
 <main id="top">
-<section class="hero" data-hero data-sec="top" data-yux>
+<section class="hero" data-sec="top" data-yux>
+  <canvas class="dust" data-dust aria-hidden="true"></canvas>
   <div class="wrap">
-    <div class="name"><i aria-hidden="true"></i><button class="bat" data-bat="greet" aria-label="${t.yux.pet}"><canvas width="152" height="64"></canvas></button></div>
-    <h1>${t.h1}</h1>
-    <div class="start">
+    <div class="pitch">
+      <h1>${t.h1}</h1>
       <p class="lede">${t.lede}</p>
+    </div>
+    <div class="start">
+      <button class="bat perch" data-bat="greet" aria-label="${t.yux.pet}"><canvas width="152" height="64"></canvas></button>
       ${install(t, 'a')}
       <p class="small">${t.version(version)} <a href="${REPO}">GitHub</a></p>
     </div>
@@ -211,20 +237,21 @@ const page = (t, path) => {
 
 <section class="demo" id="demo" data-sec="demo">
   <div class="wrap">
-    <h2>${d.title}</h2>
-    <p class="intro">${d.intro}</p>
+    ${head(d.title, d.intro)}
     <div class="player" data-player>
       <div class="tabs" role="tablist" aria-label="${d.screen}">${SCENES.map((s, i) => `<button role="tab" id="tab-${s}" aria-controls="screen" aria-selected="${!i}" tabindex="${i ? -1 : 0}" data-scene="${s}">${d.scenes[s].tab}</button>`).join('')}</div>
-      <div class="term" id="screen" role="tabpanel" aria-labelledby="tab-fix" tabindex="0" data-term><canvas data-screen role="img" aria-label="${d.screen}"></canvas>${picture(film(t.lang, 'fix'), film(t.lang, 'fix').states[0], [0, 0, 108, 30], d.screen)}</div>
-      <div class="deck">
-        <p class="note" data-note aria-live="polite">${d.scenes.fix.notes[0]}</p>
-        <div class="run">
-          <button class="round" data-toggle aria-label="${d.pause}">${icon.play}${icon.pause}</button>
-          <button class="round" data-again aria-label="${d.again}">${icon.again}</button>
-          <input type="range" data-seek min="0" max="1" value="0" aria-label="${d.seek}">
+      <div class="window" data-tilt>
+        <div class="term" id="screen" role="tabpanel" aria-labelledby="tab-fix" tabindex="0" data-term><canvas data-screen role="img" aria-label="${d.screen}"></canvas>${picture(film(t.lang, 'fix'), film(t.lang, 'fix').states[0], [0, 0, 108, 30], d.screen)}</div>
+        <div class="deck" data-deck>
+          <p class="note" data-note aria-live="polite">${d.scenes.fix.notes[0]}</p>
+          <div class="pad" data-pad></div>
+          <button class="more" data-next>${d.next}</button>
+          <div class="run">
+            <button class="round" data-toggle aria-label="${d.pause}">${icon.play}${icon.pause}</button>
+            <button class="round" data-again aria-label="${d.again}">${icon.again}</button>
+            <input type="range" data-seek min="0" max="200" value="0" aria-label="${d.seek}">
+          </div>
         </div>
-        <div class="pad" data-pad></div>
-        <button class="more" data-next>${d.next}</button>
       </div>
       <p class="hint" data-hint>${d.focus}</p>
     </div>
@@ -233,60 +260,56 @@ const page = (t, path) => {
 
 <section class="features" id="features" data-sec="features">
   <div class="wrap">
-    <h2>${t.features.title}</h2>
+    ${head(t.features.title)}
     <div class="tiles">
     ${Object.keys(stills).map(tile).join('\n    ')}
     </div>
     <dl>
-      ${t.features.more.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('\n      ')}
+      ${t.features.more.map(([k, v]) => `<div data-rise><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('\n      ')}
     </dl>
   </div>
 </section>
 
 <section class="themes" id="themes" data-sec="themes">
   <div class="wrap">
-    <h2>${t.themes.title}</h2>
-    <p class="intro">${t.themes.intro}</p>
-    <form class="stage" data-themes data-look="dark">
-      <div class="picks">
+    ${head(t.themes.title, t.themes.intro)}
+    <form class="stage" data-themes>
+      <div class="picks" data-rise>
         <fieldset class="seg"><legend>${t.themes.theme}</legend>${radio('look', 'dark', t.themes.dark, true)}${radio('look', 'light', t.themes.light)}</fieldset>
         <fieldset class="dots"><legend>${t.themes.palette}</legend>${Object.keys(PALETTES).map((p, i) => radio('colors', p, `${swatch(p)}<b>${t.themes.palettes[p]}</b>`, !i)).join('')}</fieldset>
       </div>
-      <div class="term"><canvas data-screen role="img" aria-label="${d.screen}"></canvas></div>
+      <div class="window" data-tilt><div class="term"><canvas data-screen role="img" aria-label="${d.screen}"></canvas></div></div>
     </form>
   </div>
 </section>
 
 <section class="yux" id="yux" data-sec="yux" data-yux>
   <div class="wrap">
-    <h2>${t.yux.title}</h2>
-    <p class="intro">${t.yux.intro}</p>
-  </div>
-  <div class="field" data-field role="img" aria-label="${t.yux.stage}">
-    <canvas data-hero-bat width="152" height="64"></canvas>
-    <p class="score">${t.yux.score} <b data-score>0</b></p>
-  </div>
-  <div class="wrap">
-    <div class="moods">${t.yux.moods.map(([m, name]) => `<button data-mood="${m}" aria-pressed="false">${name}</button>`).join('')}</div>
+    ${head(t.yux.title, t.yux.intro)}
+    <div class="den" data-rise>
+      <div class="field" data-field role="img" aria-label="${t.yux.stage}">
+        <canvas data-hero-bat width="152" height="64"></canvas>
+        <p class="score">${t.yux.score} <b data-score>0</b></p>
+      </div>
+      <div class="moods">${t.yux.moods.map(([m, name]) => `<button data-mood="${m}" aria-pressed="false">${name}</button>`).join('')}</div>
+    </div>
   </div>
 </section>
 
 <section class="keys" id="keys" data-sec="keys">
   <div class="wrap">
-    <h2>${t.keys.title}</h2>
-    <p class="intro">${t.keys.intro}</p>
-    <div class="acts">${t.keys.list.map(([k, name], i) => `<button data-act="${i}" aria-pressed="${!i}">${esc(name)}</button>`).join('')}</div>
+    ${head(t.keys.title, t.keys.intro)}
+    <div class="acts" data-rise>${t.keys.list.map(([k, name], i) => `<button data-act="${i}" aria-pressed="${!i}">${esc(name)}</button>`).join('')}</div>
+    <div class="board" role="group" aria-label="${t.keys.board}" data-rise>${KEYS.map(r => `<div>${r.split(' ').map(k => `<button data-key="${esc(k)}" tabindex="-1"><span>${k === 'space' ? '' : k === 'back' ? '⌫' : esc(k)}</span></button>`).join('')}</div>`).join('')}</div>
     <p class="act" data-act-text aria-live="polite"></p>
-    <div class="board" role="group" aria-label="${t.keys.board}">${KEYS.map(r => `<div>${r.split(' ').map(k => `<button data-key="${esc(k)}" tabindex="-1">${k === 'space' ? '' : k === 'back' ? '⌫' : esc(k)}</button>`).join('')}</div>`).join('')}</div>
   </div>
 </section>
 
 <section class="config" id="config" data-sec="config">
   <div class="wrap">
-    <h2>${t.config.title}</h2>
-    <p class="intro">${t.config.intro}</p>
+    ${head(t.config.title, t.config.intro)}
     <div class="split">
-      <form data-config autocomplete="off">
+      <form data-config autocomplete="off" data-rise>
         <label class="f"><span>${t.config.provider}</span>${select('provider', Object.entries(PROVIDERS).map(([k, [name]]) => [k, name]))}</label>
         <label class="f"><span>${t.config.model}</span><input name="model" value="claude-opus-5-5" list="models" spellcheck="false"><datalist id="models"></datalist></label>
         <fieldset class="seg wide"><legend>${t.config.effort}</legend>${['low', 'medium', 'high', 'xhigh', 'max'].map(e => radio('effort', e, e, e === 'high')).join('')}</fieldset>
@@ -298,17 +321,17 @@ const page = (t, path) => {
         <label class="f full"><span>${t.config.allow}</span><input name="allow_commands" value="cargo test, git status" spellcheck="false"></label>
         <label class="switch full"><input type="checkbox" name="pet" checked><span>${t.config.pet}</span></label>
       </form>
-      <div class="file"><p><b>${t.config.file}</b><button class="btn" data-copy="toml">${t.copy}</button></p><pre data-toml tabindex="0"></pre></div>
+      <div class="file" data-rise><p><b>${t.config.file}</b><button class="btn" data-copy="toml">${t.copy}</button></p><pre data-toml tabindex="0"></pre></div>
     </div>
   </div>
 </section>
 
 <section class="setup" id="install" data-sec="install">
   <div class="wrap">
-    <h2>${t.install.title}</h2>
-    ${install(t, 'b')}
+    ${head(t.install.title)}
+    <div data-rise>${install(t, 'b')}</div>
     <ol>
-      ${t.install.steps.map(([k, v]) => `<li><b>${k}</b><p>${v}</p></li>`).join('\n      ')}
+      ${t.install.steps.map(([k, v]) => `<li data-rise><b>${k}</b><p>${v}</p></li>`).join('\n      ')}
     </ol>
     <p class="small">${t.install.files} <a href="${REPO}/releases/latest">${t.install.filesLink}</a>.</p>
   </div>
@@ -316,9 +339,9 @@ const page = (t, path) => {
 
 <section class="faq" id="faq" data-sec="faq">
   <div class="wrap">
-    <h2>${t.faq.title}</h2>
+    ${head(t.faq.title)}
     <div>
-    ${t.faq.list.map(([q, x], i) => `<details${i ? '' : ' open'}><summary>${q}</summary><p>${x}</p></details>`).join('\n    ')}
+    ${t.faq.list.map(([q, x], i) => `<details data-rise${i ? '' : ' open'}><summary>${q}</summary><p>${x}</p></details>`).join('\n    ')}
     </div>
   </div>
 </section>
@@ -355,7 +378,7 @@ const scriptTag = createHash('sha256').update(script).digest('hex').slice(0, 8)
 rmSync(out, { recursive: true, force: true })
 mkdirSync(join(out, 'en'), { recursive: true })
 writeFileSync(join(out, 'site.js'), script)
-for (const f of ['fonts', 'film', 'style.css', 'yux.json', 'yux-hat.json', 'og.png', 'icon.png']) cpSync(join(here, f), join(out, f), { recursive: true })
+for (const f of ['fonts', 'film', 'style.css', 'yux.json', 'og.png', 'icon.png']) cpSync(join(here, f), join(out, f), { recursive: true })
 const extra = process.env.GOOGLE_SITE_VERIFICATION ? `<meta name="google-site-verification" content="${esc(process.env.GOOGLE_SITE_VERIFICATION)}">` : ''
 const write = (f, s) => writeFileSync(join(out, f), s)
 write('index.html', page(ru, '').replace('<!-- verification -->\n', extra))
