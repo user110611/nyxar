@@ -1,0 +1,36 @@
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths: [site/**, Cargo.toml, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: site
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: node site/build.mjs
+        env:
+          GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      # Tells Bing, Yandex and others that the pages have changed.
+      - run: sleep 20 && curl -sS --max-time 30 -w '%{http_code}\n' -H 'Content-Type: application/json' -d @site/dist/indexnow.json https://api.indexnow.org/indexnow
+        continue-on-error: true

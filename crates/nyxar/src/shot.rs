@@ -14,6 +14,7 @@ use ratatui::style::{Color, Modifier};
 use serde_json::json;
 
 use crate::app::{App, Entry, Overlay, PermissionPrompt, PickItem, PickKind, Picker};
+use crate::i18n::{self, tr};
 use crate::pet::{self, Mood};
 use nyxar_core::{PermissionMode, PermissionRequest};
 
@@ -229,17 +230,62 @@ fn yux_svg() -> String {
     s
 }
 
+/// Every frame of Yux for the website: the pictures, and for each mood the
+/// order in which they follow each other, 90 ms apart.
+fn yux_json() -> String {
+    let moods = [
+        ("greet", Mood::Greet, 2430),
+        ("idle", Mood::Idle, 26_010),
+        ("watch", Mood::Watch, 2610),
+        ("sleep", Mood::Sleep, 3600),
+        ("wake", Mood::Wake, 720),
+        ("think", Mood::Think, 3600),
+        ("work", Mood::Work, 2880),
+        ("talk", Mood::Talk, 1440),
+        ("ask", Mood::Ask, 1620),
+        ("done", Mood::Done, 2790),
+        ("limit", Mood::Limit, 7200),
+        ("fail", Mood::Fail, 5040),
+        ("startle", Mood::Startle, 1170),
+        ("love", Mood::Love, 2160),
+        ("read", Mood::Read, 7560),
+        ("write", Mood::Write, 3240),
+        ("fetch", Mood::Fetch, 2160),
+        ("loop", Mood::Loop, 2880),
+        ("dance", Mood::Dance, 7200),
+        ("party", Mood::Party, 7920),
+        ("hunt", Mood::Hunt, 5400),
+        ("swing", Mood::Swing, 4320),
+        ("hop", Mood::Hop, 1080),
+    ];
+    let mut frames: Vec<String> = Vec::new();
+    let mut number = |f: pet::Frame| {
+        let code = f.code();
+        frames.iter().position(|g| *g == code).unwrap_or_else(|| {
+            frames.push(code);
+            frames.len() - 1
+        })
+    };
+    let mut order: serde_json::Map<String, serde_json::Value> = moods
+        .into_iter()
+        .map(|(name, mood, len)| (name.to_string(), (0..len / 90).map(|n| number(pet::frame(mood, n * 90))).collect()))
+        .collect();
+    order.insert("look".into(), pet::looks().into_iter().map(number).collect());
+    json!({ "w": pet::W, "h": pet::H, "frames": frames, "moods": order }).to_string()
+}
+
 fn demo_app() -> App {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let store = nyxar_store::Store::open_in_memory().unwrap();
-    let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
+    let language = tr("en", "ru").to_string();
+    let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), language, ..Default::default() };
     let mut app = App::new(cfg, store, PathBuf::from("~/code/tokenizer"), tx);
     app.overlay = Overlay::None;
     app.theme = crate::theme::Theme::dark();
     app.pet.pose(Mood::Idle, 0);
     app.entries.retain(|e| matches!(e, Entry::Banner));
     app.branch = Some("main".into());
-    app.title = "Fix off-by-one in lexer".into();
+    app.title = tr("Fix off-by-one in lexer", "Ошибка на единицу в лексере").into();
     app.status.cost = 0.42;
     app.status.context = 48_300;
     app
@@ -250,7 +296,10 @@ fn user(text: &str) -> Entry {
 }
 
 fn chat(app: &mut App) {
-    app.entries.push(user("the lexer drops the last token when the input has no trailing newline, fix it and add a test"));
+    app.entries.push(user(tr(
+        "the lexer drops the last token when the input has no trailing newline, fix it and add a test",
+        "лексер теряет последний токен, если в конце нет перевода строки, исправь и добавь тест",
+    )));
     app.entries.push(Entry::Thinking("The loop condition probably stops one character early. Read the lexer first.".into()));
     app.entries.push(Entry::Tool {
         id: "1".into(),
@@ -287,9 +336,13 @@ fn chat(app: &mut App) {
         diff: None,
     });
     app.entries.push(Entry::Assistant(
-        "Fixed. The loop in `tokens()` stopped at `len() - 1`, so the last character never reached `next_token`. \
-         Added **`lexes_input_without_newline`** to the tests; all 12 pass."
-            .into(),
+        tr(
+            "Fixed. The loop in `tokens()` stopped at `len() - 1`, so the last character never reached `next_token`. \
+             Added **`lexes_input_without_newline`** to the tests; all 12 pass.",
+            "Исправил. Цикл в `tokens()` останавливался на `len() - 1`, и последний символ не доходил до `next_token`. \
+             Добавил тест **`lexes_input_without_newline`**, проходят все 12.",
+        )
+        .into(),
     ));
 }
 
@@ -330,19 +383,38 @@ async fn demo_running() {
     std::fs::write(PathBuf::from(out), render(&mut app, 104, 30)).unwrap();
 }
 
+/// Pictures for the README in English and for the website in both languages.
 #[tokio::test]
 async fn screenshots() {
     if std::env::var_os("NYXAR_SCREENSHOTS").is_none() {
         return;
     }
-    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::write(root.join("assets/yux.svg"), yux_svg()).unwrap();
+    std::fs::write(root.join("site/yux.json"), yux_json()).unwrap();
+    pet::wear_hat(true);
+    std::fs::write(root.join("site/yux-hat.json"), yux_json()).unwrap();
+    pet::wear_hat(false);
 
-    std::fs::write(out.join("yux.svg"), yux_svg()).unwrap();
+    for lang in ["ru", "en"] {
+        i18n::set_language(lang);
+        std::fs::create_dir_all(root.join("site/shots").join(lang)).unwrap();
+        for (name, svg) in shots().await {
+            std::fs::write(root.join(format!("site/shots/{lang}/{name}.svg")), &svg).unwrap();
+            if lang == "en" && name != "limit" {
+                std::fs::write(root.join(format!("assets/screenshot-{name}.svg")), svg).unwrap();
+            }
+        }
+    }
+}
+
+async fn shots() -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
 
     // 1. A finished turn.
     let mut app = demo_app();
     chat(&mut app);
-    std::fs::write(out.join("screenshot-chat.svg"), render(&mut app, 104, 38)).unwrap();
+    out.push(("chat", render(&mut app, 104, 38)));
 
     // 2. The model picker.
     let mut app = demo_app();
@@ -356,36 +428,39 @@ async fn screenshots() {
         })
         .collect();
     for (id, note) in [("qwen2.5-coder:32b", "local"), ("llama3.1:8b", "local")] {
-        items.push(PickItem { key: id.into(), label: id.into(), detail: format!("{note:<16}"), group: "ollama\u{0}Local · Ollama".into() });
+        items.push(PickItem { key: id.into(), label: id.into(), detail: format!("{:<16}", tr(note, "локально")), group: "ollama\u{0}Local · Ollama".into() });
     }
     app.overlay = Overlay::Picker(Picker::new(
         PickKind::Model,
-        "Select model",
+        i18n::t("Select model"),
         items,
-        "↑↓ select · ←→ effort · enter apply · ctrl+d set as default · esc close",
+        tr(
+            "↑↓ select · ←→ effort · enter apply · ctrl+d set as default · esc close",
+            "↑↓ выбор · ←→ размышление · enter применить · ctrl+d по умолчанию · esc закрыть",
+        ),
     ));
-    std::fs::write(out.join("screenshot-models.svg"), render(&mut app, 104, 30)).unwrap();
+    out.push(("models", render(&mut app, 104, 30)));
 
     // 3. Attachments in the prompt, and the settings.
     let mut app = demo_app();
-    app.input.insert_str("the button overlaps the menu, see");
+    app.input.insert_str(tr("the button overlaps the menu, see", "кнопка перекрывает меню, вот"));
     let image = crate::attach::Image::from_rgba(1280, 720, vec![90; 1280 * 720 * 4]).unwrap();
     let chip = app.input.chips.add_image(image).unwrap();
     app.input.insert_chip(chip);
-    app.input.insert_str("and the console log ");
+    app.input.insert_str(tr("and the console log ", "и лог консоли "));
     app.paste(&"GET /menu 200\n".repeat(48)).await;
-    app.input.insert_str("what is wrong?");
-    std::fs::write(out.join("screenshot-attach.svg"), render(&mut app, 104, 14)).unwrap();
+    app.input.insert_str(tr("what is wrong?", "что не так?"));
+    out.push(("attach", render(&mut app, 104, 14)));
 
     let mut app = demo_app();
     app.config_path = Some("~/.config/nyxar/config.toml".into());
     app.overlay = Overlay::Settings(crate::app::SettingsMenu { sel: 3, ..Default::default() });
-    std::fs::write(out.join("screenshot-settings.svg"), render(&mut app, 104, 30)).unwrap();
+    out.push(("settings", render(&mut app, 104, 30)));
 
     // 4. A permission prompt while the agent works.
     let mut app = demo_app();
     app.status.mode = PermissionMode::Ask;
-    app.entries.push(user("release 0.2: bump the version, update the changelog, tag it"));
+    app.entries.push(user(tr("release 0.2: bump the version, update the changelog, tag it", "выпусти 0.2: подними версию, обнови changelog, поставь тег")));
     app.entries.push(Entry::Tool {
         id: "1".into(),
         name: "edit_file".into(),
@@ -407,12 +482,32 @@ async fn screenshots() {
         req: PermissionRequest {
             tool: "bash".into(),
             summary: "git tag -a v0.2.0 -m \"nyxar 0.2.0\"".into(),
-            detail: "git tag -a v0.2.0 -m \"nyxar 0.2.0\"\n\nCreates an annotated tag on the current commit.".into(),
+            detail: format!(
+                "git tag -a v0.2.0 -m \"nyxar 0.2.0\"\n\n{}",
+                tr("Creates an annotated tag on the current commit.", "Создает аннотированный тег на текущем коммите.")
+            ),
             reply,
         },
         sel: 0,
         note: None,
         scroll: 0,
     });
-    std::fs::write(out.join("screenshot-permission.svg"), render(&mut app, 104, 30)).unwrap();
+    out.push(("permission", render(&mut app, 104, 30)));
+
+    // 5. A rate limit that nyxar waits out.
+    let mut app = demo_app();
+    app.entries.push(user(tr("split parser.rs into modules, keep the tests green", "разбей parser.rs на модули, тесты должны проходить")));
+    app.entries.push(Entry::Tool {
+        id: "1".into(),
+        name: "read_file".into(),
+        summary: "src/parser.rs".into(),
+        done: Some((true, "Read 912 lines".into())),
+        diff: None,
+    });
+    app.entries.push(Entry::Warning(tr("Too many requests, the provider asks to wait.", "Слишком много запросов, провайдер просит подождать.").into()));
+    app.running = Some(tokio::spawn(std::future::pending::<()>()));
+    app.waiting = Some(std::time::Instant::now() + std::time::Duration::from_millis(41_900));
+    app.pet.pose(Mood::Limit, 0);
+    out.push(("limit", render(&mut app, 104, 26)));
+    out
 }

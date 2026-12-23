@@ -302,10 +302,36 @@ impl Frame {
             .collect()
     }
 
+    /// One letter for every pixel, row by row. Letters over the picture follow.
+    #[cfg(test)]
+    pub fn code(&self) -> String {
+        let pixels = self.px.iter().flatten().map(|p| match p {
+            Px::None => '.',
+            Px::Body => '#',
+            Px::Shade => '+',
+            Px::Ok => 'o',
+            Px::Warn => 'w',
+            Px::Err => 'e',
+        });
+        let letters: String = self.letters.iter().map(|(x, y, c)| format!(" {x},{y},{c}")).collect();
+        pixels.collect::<String>() + &letters
+    }
+
     /// Whether a column belongs to the body rather than to what flies around it.
     fn inside(&self, x: usize) -> bool {
         (4..15).contains(&x)
     }
+}
+
+/// Yux looking left, ahead, right and up, for the website.
+#[cfg(test)]
+pub fn looks() -> [Frame; 4] {
+    [Eyes::Left, Eyes::Open, Eyes::Right, Eyes::Up].map(|eyes| Pose { eyes, ..Pose::default() }.draw())
+}
+
+#[cfg(test)]
+pub fn wear_hat(on: bool) {
+    HAT.store(on, Ordering::Relaxed);
 }
 
 /// The picture for a mood, `t` milliseconds after it began.

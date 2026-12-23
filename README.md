@@ -14,7 +14,7 @@
 <p align="center"><b>Агентный CLI для работы с кодом через любую нейросеть.</b><br>
 Claude · OpenAI · Gemini · OpenRouter · Ollama · LM Studio · любой OpenAI-совместимый API · MCP</p>
 
-<p align="center"><a href="#english">English</a> · <a href="#установка">Установка</a> · <a href="ROADMAP.md">Roadmap</a></p>
+<p align="center"><a href="https://user110611.github.io/nyxar/"><b>Сайт Nyxar CLI</b></a> · <a href="#english">English</a> · <a href="#установка">Установка</a> · <a href="ROADMAP.md">Roadmap</a></p>
 
 <p align="center">
   <img src="assets/screenshot-chat.svg" alt="nyxar: правка файла с diff" width="820">
@@ -173,7 +173,7 @@ post_tool = ["cargo fmt"]
 
 ## English
 
-nyxar is an agentic coding CLI for any LLM, written in Rust. It reads and edits files, runs commands and searches your project. It asks before every risky step.
+[Nyxar CLI](https://user110611.github.io/nyxar/en/) is an agentic coding CLI for any LLM, written in Rust. It reads and edits files, runs commands and searches your project. It asks before every risky step.
 
 - Works with Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible endpoint. Switch models live with `/model`.
 - API keys live in the system keychain.
