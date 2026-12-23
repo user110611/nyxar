@@ -277,7 +277,7 @@ fn yux_json() -> String {
 fn demo_app() -> App {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let store = nyxar_store::Store::open_in_memory().unwrap();
-    let language = tr("en", "ru").to_string();
+    let language = i18n::language().to_string();
     let cfg = nyxar_config::Config { providers: nyxar_config::builtin_providers(), language, ..Default::default() };
     let mut app = App::new(cfg, store, PathBuf::from("~/code/tokenizer"), tx);
     app.overlay = Overlay::None;

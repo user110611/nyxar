@@ -2471,7 +2471,8 @@ impl App {
                 }
             }
             "lang" | "language" => {
-                let l = if args.is_empty() { if i18n::is_russian() { "en" } else { "ru" } } else { args };
+                let next = if args.is_empty() { settings::Id::Language.step(&self.cfg, 1) } else { i18n::known(args) };
+                let Some(l) = next else { return self.warn(format!("Usage: /lang {}", i18n::LANGUAGES.join(" | "))) };
                 let _ = self.apply_setting(settings::Id::Language, l);
                 self.notice(format!("{}: {l}", tr("Language", "Язык")));
             }
@@ -2567,28 +2568,8 @@ impl App {
     }
 
     fn help_text(&self) -> String {
-        let keys: &[(&str, &str, &str)] = &[
-            ("enter", "send (queued while nyxar works)", "отправить (пока nyxar занят, встаёт в очередь)"),
-            ("shift+enter", "new line (also alt+enter, ctrl+j, \\ then enter)", "новая строка (ещё alt+enter, ctrl+j, \\ и enter)"),
-            ("ctrl+v", "paste; long text folds, paste again to unfold it", "вставить; длинный текст свернётся, повторная вставка развернёт"),
-            ("alt+v", "attach the image from the clipboard", "прикрепить картинку из буфера"),
-            ("alt+s", "take a screenshot and attach it", "сделать скриншот и прикрепить"),
-            ("alt+c", "copy the last answer", "скопировать последний ответ"),
-            ("ctrl+z / ctrl+y", "undo / redo in the prompt", "отменить / вернуть правку в поле ввода"),
-            ("@path", "attach a file or image; tab completes", "прикрепить файл или картинку; tab дополняет"),
-            ("!command", "run in the shell; the output joins the next prompt", "выполнить в shell; вывод уйдёт в следующий запрос"),
-            ("shift+tab", "mode: ask, auto-edit, auto-accept, plan", "режим: ask, auto-edit, auto-accept, plan"),
-            ("esc", "interrupt; on an empty prompt: rewind", "прервать; на пустом вводе: откат"),
-            ("ctrl+c", "clear the prompt, interrupt, twice to quit", "очистить ввод, прервать, дважды: выход"),
-            ("ctrl+r", "search earlier prompts", "поиск по прошлым запросам"),
-            ("ctrl+o", "expand diffs, output, pastes and thinking", "развернуть diff, вывод, вставки и размышления"),
-            ("ctrl+t", "task list", "список задач"),
-            ("wheel, pgup", "scroll; end jumps back", "листать; end вернёт вниз"),
-            ("drag", "select text and copy it; two clicks: a word, three: a paragraph", "выделить и скопировать текст; два клика: слово, три: абзац"),
-            ("f1 / f2", "help / settings", "справка / настройки"),
-        ];
         let mut s = format!("{}\n", tr("Keys", "Клавиши"));
-        for (key, en, ru) in keys {
+        for (key, en, ru) in KEYS {
             s.push_str(&format!("  {key:<16} {}\n", tr(en, ru)));
         }
         s.push_str(tr("\nDrop an image file onto the window to attach it.\n", "\nФайл картинки можно перетащить в окно терминала.\n"));
@@ -2599,6 +2580,28 @@ impl App {
         s
     }
 }
+
+/// Keys for the help: the key, what it does in English and in Russian.
+pub const KEYS: &[(&str, &str, &str)] = &[
+    ("enter", "send (queued while nyxar works)", "отправить (пока nyxar занят, встаёт в очередь)"),
+    ("shift+enter", "new line (also alt+enter, ctrl+j, \\ then enter)", "новая строка (ещё alt+enter, ctrl+j, \\ и enter)"),
+    ("ctrl+v", "paste; long text folds, paste again to unfold it", "вставить; длинный текст свернётся, повторная вставка развернёт"),
+    ("alt+v", "attach the image from the clipboard", "прикрепить картинку из буфера"),
+    ("alt+s", "take a screenshot and attach it", "сделать скриншот и прикрепить"),
+    ("alt+c", "copy the last answer", "скопировать последний ответ"),
+    ("ctrl+z / ctrl+y", "undo / redo in the prompt", "отменить / вернуть правку в поле ввода"),
+    ("@path", "attach a file or image; tab completes", "прикрепить файл или картинку; tab дополняет"),
+    ("!command", "run in the shell; the output joins the next prompt", "выполнить в shell; вывод уйдёт в следующий запрос"),
+    ("shift+tab", "mode: ask, auto-edit, auto-accept, plan", "режим: ask, auto-edit, auto-accept, plan"),
+    ("esc", "interrupt; on an empty prompt: rewind", "прервать; на пустом вводе: откат"),
+    ("ctrl+c", "clear the prompt, interrupt, twice to quit", "очистить ввод, прервать, дважды: выход"),
+    ("ctrl+r", "search earlier prompts", "поиск по прошлым запросам"),
+    ("ctrl+o", "expand diffs, output, pastes and thinking", "развернуть diff, вывод, вставки и размышления"),
+    ("ctrl+t", "task list", "список задач"),
+    ("wheel, pgup", "scroll; end jumps back", "листать; end вернёт вниз"),
+    ("drag", "select text and copy it; two clicks: a word, three: a paragraph", "выделить и скопировать текст; два клика: слово, три: абзац"),
+    ("f1 / f2", "help / settings", "справка / настройки"),
+];
 
 fn ago(t: chrono::DateTime<chrono::Utc>) -> String {
     let secs = (chrono::Utc::now() - t).num_seconds().max(0);

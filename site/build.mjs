@@ -31,8 +31,9 @@ for (const [lang, t] of Object.entries(texts)) {
   same(en, t, lang)
   if (t.lang !== lang) throw new Error(`${lang}: lang says ${t.lang}`)
 }
-// nyxar itself speaks two languages, so the recordings do too.
-const shown = t => (t.lang === 'ru' ? 'ru' : 'en')
+// nyxar itself speaks three languages, so the recordings do too.
+const SPOKEN = ['ru', 'en', 'it']
+const shown = t => (SPOKEN.includes(t.lang) ? t.lang : 'en')
 const out = join(here, 'dist')
 const SITE = process.env.SITE_URL || 'https://user110611.github.io/nyxar/'
 const REPO = 'https://github.com/user110611/nyxar'
@@ -329,7 +330,7 @@ ${Object.keys(LANGS).map(l => `<link rel="alternate" hreflang="${l}" href="${SIT
         <fieldset class="seg wide"><legend>${t.config.effort}</legend>${['low', 'medium', 'high', 'xhigh', 'max'].map(e => radio('effort', e, e, e === 'high')).join('')}</fieldset>
         <fieldset class="seg wide"><legend>${t.config.mode}</legend>${Object.entries(t.config.modes).map(([k, v], i) => radio('permission_mode', k, v, !i)).join('')}</fieldset>
         <fieldset class="seg"><legend>${t.config.theme}</legend>${radio('theme', 'mono_dark', t.config.dark, true)}${radio('theme', 'mono_light', t.config.light)}</fieldset>
-        <fieldset class="seg"><legend>${t.config.language}</legend>${radio('language', 'ru', 'Русский', t.lang === 'ru')}${radio('language', 'en', 'English', t.lang !== 'ru')}</fieldset>
+        <fieldset class="seg"><legend>${t.config.language}</legend>${SPOKEN.map(l => radio('language', l, LANGS[l], shown(t) === l)).join('')}</fieldset>
         <label class="f"><span>${t.config.palette}</span>${select('palette', Object.entries(t.themes.palettes))}</label>
         <label class="f"><span>${t.config.budget}</span><input name="budget_usd" type="number" min="0" step="0.5" inputmode="decimal" placeholder="${t.config.noBudget}"></label>
         <label class="f full"><span>${t.config.allow}</span><input name="allow_commands" value="cargo test, git status" spellcheck="false"></label>

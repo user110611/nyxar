@@ -271,7 +271,7 @@ class Screen {
     Object.assign(this, { term, crop, canvas: $('canvas', term), next: document.createElement('canvas'), rows: [], text: [], due: new Map(), since: 0, mood: '' })
     this.g = this.next.getContext('2d')
     this.out = this.canvas.getContext('2d')
-    new ResizeObserver(() => { if (this.film) { this.fit(); this.show(this.state) } }).observe(term)
+    new ResizeObserver(() => { if (this.film) { this.fit(); if (this.film.states[this.state]) this.show(this.state) } }).observe(term)
   }
   get narrow() { return this.term.clientWidth < 680 }
   use(film) { this.film = film; this.rows = []; this.was = null; this.slip = null; this.fit() }

@@ -82,7 +82,7 @@ pub struct Config {
     pub theme: String,
     /// Status colors: traffic, neon, acid, amber, classic or soft.
     pub palette: String,
-    /// Interface language: en or ru.
+    /// Interface language: en, ru or it.
     pub language: String,
     /// Stop a session once it has cost this much, in US dollars.
     pub budget_usd: Option<f64>,

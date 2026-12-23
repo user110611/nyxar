@@ -62,7 +62,7 @@ export default {
       ['Komutlarını öğrenir', '.nyxar/commands içindeki bir Markdown dosyası projenin komutu olur.'],
       ['Betiklerde çalışır', 'nyxar -p "find TODO" --json CI için olaylar yazar.'],
       ['Yerinde güncellenir', '/update yeni sürümü kurar ve seni aynı konuşmaya geri getirir.'],
-      ['İki dil konuşur', 'Programın arayüzü İngilizce ve Rusça.'],
+      ['Üç dil konuşur', 'Programın arayüzü İngilizce, Rusça ve İtalyanca.'],
     ],
   },
   themes: {

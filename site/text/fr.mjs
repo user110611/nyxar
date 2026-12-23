@@ -62,7 +62,7 @@ export default {
       ['Apprend vos commandes', 'Un fichier Markdown dans .nyxar/commands devient une commande du projet.'],
       ['Marche dans les scripts', 'nyxar -p "find TODO" --json produit des événements pour la CI.'],
       ['Se met à jour sur place', '/update installe la nouvelle version et vous ramène à la même conversation.'],
-      ['Parle deux langues', "L'interface du programme existe en anglais et en russe."],
+      ['Parle trois langues', "L'interface du programme existe en anglais, en russe et en italien."],
     ],
   },
   themes: {

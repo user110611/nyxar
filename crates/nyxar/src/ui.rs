@@ -342,7 +342,7 @@ fn lay_out(app: &mut App, width: usize) -> usize {
 fn entry_key(app: &App, e: &Entry, is_last: bool, width: usize) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
-    (app.theme, app.expand, width, crate::i18n::is_russian()).hash(&mut h);
+    (app.theme, app.expand, width, crate::i18n::language()).hash(&mut h);
     std::mem::discriminant(e).hash(&mut h);
     match e {
         Entry::Banner => (&app.status.model, &app.cwd).hash(&mut h),

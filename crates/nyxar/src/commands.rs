@@ -12,7 +12,7 @@ pub struct Command {
 }
 
 /// Name, English and Russian description.
-const BUILTIN: &[(&str, &str, &str)] = &[
+pub const BUILTIN: &[(&str, &str, &str)] = &[
     ("help", "Keys and commands", "Клавиши и команды"),
     ("settings", "Language, theme, mouse, model, permissions", "Язык, тема, мышь, модель, права"),
     ("paste", "Attach an image or text from the clipboard", "Прикрепить картинку или текст из буфера"),
@@ -43,7 +43,7 @@ const BUILTIN: &[(&str, &str, &str)] = &[
     ("permissions", "Allowed tools and commands", "Разрешённые инструменты и команды"),
     ("profile", "Switch to a named profile", "Переключить профиль"),
     ("theme", "Switch between dark and light", "Тёмная или светлая тема"),
-    ("lang", "Interface language: en, ru", "Язык интерфейса: en, ru"),
+    ("lang", "Interface language: en, ru, it", "Язык интерфейса: en, ru, it"),
     ("doctor", "Check keys, network and MCP", "Проверить ключи, сеть и MCP"),
     ("update", "Install the new version and restart in this session", "Поставить новую версию и вернуться в эту сессию"),
     ("yux", "Pet the bat", "Погладить Юкса"),

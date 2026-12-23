@@ -10,6 +10,7 @@ mod console;
 mod doctor;
 mod i18n;
 mod input;
+mod italian;
 mod keys;
 mod pet;
 mod select;
@@ -116,8 +117,8 @@ async fn run(cli: Cli) -> Result<Option<Vec<String>>> {
     if cli.budget.is_some() {
         cfg.budget_usd = cli.budget;
     }
-    if first_run && std::env::var("LANG").is_ok_and(|l| l.starts_with("ru")) {
-        cfg.language = "ru".into();
+    if first_run && let Some(l) = std::env::var("LANG").ok().and_then(|l| i18n::known(&l)) {
+        cfg.language = l.into();
     }
 
     match cli.command {

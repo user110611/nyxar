@@ -277,7 +277,7 @@ fn app() -> App {
     let store = nyxar_store::Store::open_in_memory().unwrap();
     let cfg = nyxar_config::Config {
         providers: nyxar_config::builtin_providers(),
-        language: tr("en", "ru").into(),
+        language: i18n::language().into(),
         notify: false,
         ..Default::default()
     };
@@ -874,7 +874,7 @@ fn plan(film: &mut Film) {
 async fn films() {
     let Ok(only) = std::env::var("NYXAR_FILMS") else { return };
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../site");
-    for lang in ["ru", "en"] {
+    for lang in ["ru", "en", "it"] {
         i18n::set_language(lang);
         for (size, name) in [((108, 30), "wide"), ((46, 32), "narrow")] {
             // "ru-wide" records only that part, so all four can run side by side.

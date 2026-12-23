@@ -62,7 +62,7 @@ export default {
       ['Mempelajari perintah Anda', 'File Markdown di .nyxar/commands menjadi perintah proyek.'],
       ['Bekerja di skrip', 'nyxar -p "find TODO" --json mengeluarkan peristiwa untuk CI.'],
       ['Memperbarui di tempat', '/update memasang versi baru dan kembali ke percakapan yang sama.'],
-      ['Berbicara dua bahasa', 'Antarmuka program tersedia dalam bahasa Inggris dan Rusia.'],
+      ['Berbicara tiga bahasa', 'Antarmuka program tersedia dalam bahasa Inggris, Rusia, dan Italia.'],
     ],
   },
   themes: {

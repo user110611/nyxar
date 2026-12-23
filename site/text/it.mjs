@@ -39,7 +39,7 @@ export default {
       rewind: { tab: 'Ritorno', notes: ['Premi esc con il campo vuoto e scegli a quale richiesta tornare. File e conversazione tornano insieme.'] },
       plan: { tab: 'Piano', notes: ['nyxar divide un compito grande in passi.', 'Il passo attuale è sempre visibile sopra il campo di testo.', 'La versione è pronta.'] },
       sessions: { tab: 'Sessioni', notes: ['Tutte le conversazioni restano sul tuo disco. Scegline una e premi enter.'] },
-      settings: { tab: 'Impostazioni', notes: ['Il menu di f2. Sulle righe «Theme» e «Status colors» premi sinistra e destra: lo schermo cambia subito.'] },
+      settings: { tab: 'Impostazioni', notes: ['Il menu di f2. Sulle righe «Tema» e «Colori di stato» premi sinistra e destra: lo schermo cambia subito.'] },
     },
   },
   features: {
@@ -62,7 +62,7 @@ export default {
       ['Impara i tuoi comandi', 'Un file Markdown in .nyxar/commands diventa un comando del progetto.'],
       ['Funziona negli script', 'nyxar -p "find TODO" --json produce eventi per la CI.'],
       ['Si aggiorna sul posto', '/update installa la nuova versione e ti riporta alla stessa conversazione.'],
-      ['Parla due lingue', "L'interfaccia del programma è in inglese e in russo."],
+      ['Parla italiano', "L'interfaccia del programma è in italiano, inglese e russo."],
     ],
   },
   themes: {

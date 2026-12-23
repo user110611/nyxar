@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use nyxar_config::Config;
 use nyxar_core::{PermissionMode, for_model};
 
-use crate::i18n::tr;
+use crate::i18n::{self, tr};
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -96,7 +96,7 @@ impl Id {
 
     pub fn kind(self) -> Kind {
         match self {
-            Self::Language => Kind::Choice(&["en", "ru"]),
+            Self::Language => Kind::Choice(i18n::LANGUAGES),
             Self::Theme => Kind::Choice(&["mono_dark", "mono_light"]),
             Self::Palette => Kind::Choice(&["traffic", "neon", "acid", "amber", "classic", "soft"]),
             Self::Mouse | Self::Bell | Self::Updates | Self::Pet => Kind::Choice(ON_OFF),
@@ -200,7 +200,7 @@ impl Id {
     /// The value as the config stores it.
     pub fn get(self, c: &Config) -> String {
         match self {
-            Self::Language => if c.language.starts_with("ru") { "ru" } else { "en" }.into(),
+            Self::Language => i18n::known(&c.language).unwrap_or("en").into(),
             Self::Theme => if c.theme.ends_with("light") { "mono_light" } else { "mono_dark" }.into(),
             Self::Palette => crate::theme::PALETTES.iter().find(|p| p.0 == c.palette).map_or("traffic", |p| p.0).into(),
             Self::Mouse => on_off(c.mouse),
@@ -281,6 +281,7 @@ impl Id {
         let v = self.get(c);
         match (self, v.as_str()) {
             (Self::Language, "ru") => "Русский".into(),
+            (Self::Language, "it") => "Italiano".into(),
             (Self::Language, _) => "English".into(),
             (Self::Theme, "mono_light") => tr("light", "светлая").into(),
             (Self::Theme, _) => tr("dark", "тёмная").into(),
@@ -338,7 +339,7 @@ mod tests {
     fn choices_go_around() {
         let c = Config::default();
         assert_eq!(Id::Language.step(&c, 1), Some("ru"));
-        assert_eq!(Id::Language.step(&c, -1), Some("ru"));
+        assert_eq!(Id::Language.step(&c, -1), Some("it"));
         assert_eq!(Id::Budget.step(&c, 1), None);
     }
 
