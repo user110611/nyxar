@@ -387,4 +387,6 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
 }
 
 #[cfg(test)]
+mod film;
+#[cfg(test)]
 mod shot;

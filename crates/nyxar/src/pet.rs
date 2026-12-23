@@ -615,6 +615,13 @@ impl Pet {
         &self.frame
     }
 
+    /// Nothing but body or nothing at all, to find the cells he shows in.
+    #[cfg(test)]
+    pub fn fill(&mut self, on: bool) {
+        let p = if on { Px::Body } else { Px::None };
+        self.frame = Frame { px: [[p; W]; H], letters: Vec::new() };
+    }
+
     #[cfg(test)]
     pub fn pose(&mut self, mood: Mood, t: u64) {
         self.frame = frame(mood, t);

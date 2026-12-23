@@ -383,7 +383,7 @@ async fn demo_running() {
     std::fs::write(PathBuf::from(out), render(&mut app, 104, 30)).unwrap();
 }
 
-/// Pictures for the README in English and for the website in both languages.
+/// Pictures for the README, and Yux for the website.
 #[tokio::test]
 async fn screenshots() {
     if std::env::var_os("NYXAR_SCREENSHOTS").is_none() {
@@ -396,14 +396,9 @@ async fn screenshots() {
     std::fs::write(root.join("site/yux-hat.json"), yux_json()).unwrap();
     pet::wear_hat(false);
 
-    for lang in ["ru", "en"] {
-        i18n::set_language(lang);
-        std::fs::create_dir_all(root.join("site/shots").join(lang)).unwrap();
-        for (name, svg) in shots().await {
-            std::fs::write(root.join(format!("site/shots/{lang}/{name}.svg")), &svg).unwrap();
-            if lang == "en" && name != "limit" {
-                std::fs::write(root.join(format!("assets/screenshot-{name}.svg")), svg).unwrap();
-            }
+    for (name, svg) in shots().await {
+        if name != "limit" {
+            std::fs::write(root.join(format!("assets/screenshot-{name}.svg")), svg).unwrap();
         }
     }
 }

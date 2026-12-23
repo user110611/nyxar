@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ru from './text/ru.mjs'
 import en from './text/en.mjs'
+import { glyph, plain, tint } from './glyphs.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const out = join(here, 'dist')
@@ -25,17 +26,67 @@ const commands = {
   source: [null, `cargo install --git ${REPO} nyxar --locked`],
 }
 
-// What each stop of the tour points at, in cells of the 104-column picture:
-// column, row, width, height; then where Yux sits along the top edge and what he does.
-const spots = {
-  chat: [[1, 11, 101, 1, 0.94, 'watch'], [1, 13, 60, 5, 0.9, 'read'], [1, 19, 100, 8, 0.8, 'write'], [1, 28, 60, 2, 0.9, 'work'], [0, 37, 104, 1, 0.55, 'talk']],
-  permission: [[4, 17, 76, 5, 0.9, 'watch'], [5, 23, 60, 3, 0.9, 'ask']],
-  models: [[4, 6, 88, 5, 0.6, 'hop'], [4, 11, 88, 3, 0.6, 'swing'], [4, 4, 40, 1, 0.9, 'think']],
-  attach: [[1, 9, 82, 4, 0.5, 'watch'], [1, 9, 82, 4, 0.12, 'read']],
-  limit: [[1, 20, 62, 2, 0.9, 'limit']],
-  settings: [[10, 3, 66, 9, 0.7, 'love'], [10, 13, 66, 9, 0.7, 'write']],
+// The look of the page is the same as in nyxar: one wordmark in blocks.
+const NAME = ['█▄  █  ▀▄ ▄▀  ▀▄ ▄▀  ▄▀▀▀▄  █▀▀▀▄', '█ ▀▄█    █     ▄▀▄   █▀▀▀█  █▀▀█ ', '▀   ▀    ▀    ▀   ▀  ▀   ▀  ▀   ▀']
+const wordmark = NAME.flatMap((row, y) => [...row].map((c, x) => {
+  const top = '█▀'.includes(c), low = '█▄'.includes(c)
+  return top || low ? `M${x} ${y * 2 + (top ? 0 : 1)}h1v${top && low ? 2 : 1}h-1z` : ''
+})).join('')
+const mark = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 33 5"><path d="${wordmark}"/></svg>`)}`
+
+const SCENES = ['fix', 'model', 'command', 'attach', 'limit', 'rewind', 'plan', 'sessions', 'settings']
+const films = {}
+const film = (lang, scene, size = 'wide') => films[lang + scene + size] ??= JSON.parse(read(`film/${lang}-${size}/${scene}.json`))
+const lines = (f, s) => s.r.map(r => f.rows[r].filter((_, i) => i % 2).join(''))
+
+// Pictures of the interface: a part of a recorded frame, drawn as SVG.
+const W = 10, H = 20.5
+function picture(f, s, [x0, y0, cols, rows], label) {
+  const paths = new Map(), text = []
+  const add = (color, d) => paths.set(color, (paths.get(color) ?? '') + d)
+  const n = v => +v.toFixed(2)
+  for (let y = y0; y < y0 + rows; y++) {
+    let x = 0
+    const row = f.rows[s.r[y]]
+    for (let i = 0; i < row.length; i += 2) {
+      let [fg, bg, mod] = f.styles[row[i]]
+      if (mod & 64) [fg, bg] = [bg ?? '000000', fg ?? 'e5e5e5']
+      fg ??= 'e5e5e5'
+      const chars = [...row[i + 1]], look = `fill="#${fg}"${mod & 1 ? ' font-weight="700"' : ''}${mod & 2 ? ' opacity=".6"' : ''}`
+      let run = '', start = 0
+      const flush = () => { if (run.trim()) { const lead = run.length - run.trimStart().length; text.push(`<text x="${(start + lead) * W}" y="${n((y - y0) * H + 15)}" ${look}>${esc(run.trim())}</text>`) } run = '' }
+      for (const c of chars) {
+        const at = x++ - x0
+        if (at < 0 || at >= cols) continue
+        const px = at * W, py = (y - y0) * H
+        if (bg) add('#' + bg, `M${px} ${n(py)}h${W}v${H}h-${W}z`)
+        const d = glyph(c, px, py, W, H)
+        if (c !== ' ' && plain(c) || c === ' ' && run) { if (!run) start = at; run += c; continue }
+        flush()
+        if (d) add('#' + fg, d.replace(/-?\d+\.\d{3,}/g, v => n(+v)))
+        else if (tint(c)) add('#333', `M${px} ${n(py)}h${W}v${H}h-${W}z`)
+        else if (c !== ' ') text.push(`<text x="${px + W / 2}" y="${n(py + 15)}" text-anchor="middle" ${look}>${esc(c)}</text>`)
+      }
+      flush()
+    }
+  }
+  return `<svg class="shot" viewBox="0 0 ${cols * W} ${rows * H}" role="img" aria-label="${esc(label)}" style="--cols:${cols}">${[...paths].map(([c, d]) => `<path fill="${c}" d="${d}"/>`).join('')}${text.join('')}</svg>`
 }
-const rows = { chat: 38, permission: 30, models: 30, attach: 14, limit: 26, settings: 30 }
+// What the pictures show: the scene, the frame in it, the row they start at and the part of the row.
+const stills = {
+  diff: ['fix', (s, t) => t.includes(' 14 + '), t => t.includes('Update('), 0, 8, 0, 66],
+  ask: ['fix', s => s.p?.[3] === 'ask', t => t.includes('Bash  cargo test'), -1, 12, 3, 56],
+  model: ['model', () => true, t => t.includes('╭'), 0, 17, 6, 92],
+  limit: ['limit', (s, t, n) => s.p?.[3] === 'limit' && n > 40, t => t.includes('⚠'), -3, 8, 0, 56],
+  attach: ['attach', (s, t) => t.includes('⇲'), t => t.includes('╭'), 0, 4, 0, 88],
+  rewind: ['rewind', (s, t) => t.includes('⌕'), t => t.includes('╭'), 0, 8, 6, 82],
+  plan: ['plan', (s, t) => t.includes('Bash(cargo test)') && t.includes('2/4'), t => t.includes('Cargo.toml'), 0, 9, 0, 52],
+}
+const still = (t, id) => {
+  const [scene, frame, row, up, rows, x, cols] = stills[id], f = film(t.lang, scene)
+  const s = f.states.find((s, n) => frame(s, lines(f, s).join('\n'), n))
+  return picture(f, s, [x, lines(f, s).findIndex(row) + up, cols, rows], `Nyxar CLI: ${t.features.list[id][0]}`)
+}
 
 const install = (t, id) => `
 <div class="install" data-install>
@@ -48,14 +99,41 @@ const install = (t, id) => `
   </div>
 </div>`
 
+const KEYS = [
+  'esc f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12',
+  '` 1 2 3 4 5 6 7 8 9 0 - = back',
+  'tab q w e r t y u i o p [ ] \\',
+  "caps a s d f g h j k l ; ' enter",
+  'shift z x c v b n m , . / shift',
+  'ctrl alt space alt ctrl',
+]
+const PALETTES = { traffic: ['00d84a', 'ffd000', 'ff3b30'], neon: ['00ff66', 'ffea00', 'ff1f44'], acid: ['a6ff00', 'fff200', 'ff2e88'], amber: ['1fe07a', 'ff9f0a', 'ff3347'], classic: ['00ff00', 'ffff00', 'ff0000'], soft: ['6ec87d', 'e6be55', 'f26969'] }
+const PROVIDERS = {
+  anthropic: ['Anthropic', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'],
+  openai: ['OpenAI', 'gpt-5.1'],
+  gemini: ['Google Gemini', 'gemini-2.5-pro'],
+  openrouter: ['OpenRouter', 'anthropic/claude-sonnet-5-5'],
+  ollama: ['Ollama', 'qwen2.5-coder:32b', 'llama3.1:8b'],
+  lmstudio: ['LM Studio', 'qwen2.5-coder-32b'],
+}
+const icon = {
+  play: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.5v13l10.5-6.5z"/></svg>',
+  pause: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4h3.5v12H5zM11.5 4H15v12h-3.5z"/></svg>',
+  again: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5V.8L5.6 4.5 10 8.2V5.5a4.8 4.8 0 1 1-4.8 4.8h-2A6.8 6.8 0 1 0 10 3.5z"/></svg>',
+}
+
 const page = (t, path) => {
   const up = path ? '../' : ''
-  const other = path ? '../' : 'en/'
+  const other = path ? '../' : 'en/', otherLang = path ? 'ru' : 'en'
   const url = SITE + path
   const a = f => `${up}${f}?v=${tag(f)}`
+  const d = t.demo
   const data = {
-    copy: t.copy, copied: t.copied, copyFailed: t.copyFailed, yux: t.yux, tour: { next: t.tour.next, again: t.tour.again }, base: up,
-    yuxFile: a('yux.json'), hatFile: a('yux-hat.json'),
+    copy: t.copy, copied: t.copied, copyFailed: t.copyFailed,
+    demo: { play: d.play, pause: d.pause, focus: d.focus, focused: d.focused, failed: d.failed, keys: d.keys, names: d.names, notes: Object.fromEntries(SCENES.map(s => [s, d.scenes[s].notes])) },
+    yux: { love: t.yux.love, tips: t.yux.tips }, keys: t.keys.list,
+    films: Object.fromEntries([...SCENES, 'themes'].map(s => [s, ['wide', 'narrow'].map(w => a(`film/${t.lang}-${w}/${s}.json`))])),
+    providers: PROVIDERS, yuxFile: a('yux.json'), hatFile: a('yux-hat.json'),
   }
   const ld = [
     {
@@ -70,6 +148,14 @@ const page = (t, path) => {
       mainEntity: t.faq.list.map(([q, x]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: x } })),
     },
   ]
+  const links = ['demo', 'features', 'themes', 'yux', 'keys', 'config']
+  const tile = id => `<article class="tile ${id}">
+      <div class="view">${still(t, id)}</div>
+      <div class="about"><h3>${t.features.list[id][0]}</h3><p>${t.features.list[id][1]}</p><a href="#demo" data-open="${stills[id][0]}">${t.features.open}</a>${id === 'limit' ? '<canvas class="nap" data-bat="limit" width="152" height="64" aria-hidden="true"></canvas>' : ''}</div>
+    </article>`
+  const radio = (name, value, text, on) => `<label><input type="radio" name="${name}" value="${value}"${on ? ' checked' : ''}><span>${text}</span></label>`
+  const swatch = p => PALETTES[p].map(c => `<i style="background:#${c}"></i>`).join('')
+  const select = (name, list) => `<select name="${name}">${list.map(([v, x]) => `<option value="${v}">${x}</option>`).join('')}</select>`
   return `<!DOCTYPE html>
 <html lang="${t.lang}">
 <head>
@@ -90,104 +176,145 @@ const page = (t, path) => {
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0e4a57">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark light">
 <!-- verification -->
 <link rel="icon" href="${a('icon.png')}" type="image/png">
-<link rel="preload" href="${up}fonts/handjet-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="${up}fonts/geologica-${path ? 'latin' : 'cyrillic'}.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${a('style.css')}">
+<style>:root{--mark:url("${mark}")}</style>
 <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>
 </head>
 <body>
-<header class="top">
-  <nav>
-    <a href="#tour">${t.nav.tour}</a>
-    <a href="#play">${t.nav.play}</a>
-    <a href="#install">${t.nav.install}</a>
-    <span class="gap"></span>
-    <a href="${REPO}">GitHub</a>
-    <a href="${other}" hreflang="${path ? 'ru' : 'en'}" lang="${path ? 'ru' : 'en'}">${t.nav.other}</a>
+<header class="bar" data-bar>
+  <nav aria-label="Nyxar CLI">
+    <a class="logo" href="#top" aria-label="Nyxar CLI"><i></i></a>
+    <div class="links" id="links">${links.map(k => `<a href="#${k}">${t.nav[k]}</a>`).join('')}<a href="${REPO}">GitHub</a></div>
+    <a class="lang" href="${other}" hreflang="${otherLang}" lang="${otherLang}" title="${t.other}">${t.otherShort}</a>
+    <a class="go" href="#install">${t.nav.install}</a>
+    <button class="burger" aria-expanded="false" aria-controls="links" aria-label="${t.menu}"><i></i></button>
   </nav>
 </header>
 
-<main>
-<section class="hero" data-stop="hero">
-  <canvas class="sky" data-sky="dusk" aria-hidden="true"></canvas>
+<main id="top">
+<section class="hero" data-hero data-sec="top" data-yux>
   <div class="wrap">
-    <h1><span data-perch="hero" data-at="0.8">Nyxar CLI</span></h1>
-    <p class="lede">${t.lede}</p>
-    ${install(t, 'a')}
-    <p class="small">${t.version(version)}</p>
+    <div class="name"><i aria-hidden="true"></i><button class="bat" data-bat="greet" aria-label="${t.yux.pet}"><canvas width="152" height="64"></canvas></button></div>
+    <h1>${t.h1}</h1>
+    <div class="start">
+      <p class="lede">${t.lede}</p>
+      ${install(t, 'a')}
+      <p class="small">${t.version(version)} <a href="${REPO}">GitHub</a></p>
+    </div>
   </div>
 </section>
 
-<div class="night">
-<section class="tour" id="tour" data-stop="tour">
+<section class="demo" id="demo" data-sec="demo">
   <div class="wrap">
-    <h2>${t.tour.title}</h2>
-    <p class="intro">${t.tour.intro}</p>
-    <div class="guide">
-      <div class="frame" data-frame>
-        ${t.tour.shots.map((s, i) => `<div class="shot"${i ? ' hidden' : ''} data-shot="${s.id}" data-rows="${rows[s.id]}"><img src="${a(`shots/${t.lang}/${s.id}.svg`)}" width="980" height="${rows[s.id] * 19 + 44}" alt="${esc(s.alt)}"${i ? ' loading="lazy"' : ''}><i class="mark"></i></div>`).join('\n        ')}
+    <h2>${d.title}</h2>
+    <p class="intro">${d.intro}</p>
+    <div class="player" data-player>
+      <div class="tabs" role="tablist" aria-label="${d.screen}">${SCENES.map((s, i) => `<button role="tab" id="tab-${s}" aria-controls="screen" aria-selected="${!i}" tabindex="${i ? -1 : 0}" data-scene="${s}">${d.scenes[s].tab}</button>`).join('')}</div>
+      <div class="term" id="screen" role="tabpanel" aria-labelledby="tab-fix" tabindex="0" data-term><canvas data-screen role="img" aria-label="${d.screen}"></canvas>${picture(film(t.lang, 'fix'), film(t.lang, 'fix').states[0], [0, 0, 108, 30], d.screen)}</div>
+      <div class="deck">
+        <p class="note" data-note aria-live="polite">${d.scenes.fix.notes[0]}</p>
+        <div class="run">
+          <button class="round" data-toggle aria-label="${d.pause}">${icon.play}${icon.pause}</button>
+          <button class="round" data-again aria-label="${d.again}">${icon.again}</button>
+          <input type="range" data-seek min="0" max="1" value="0" aria-label="${d.seek}">
+        </div>
+        <div class="pad" data-pad></div>
+        <button class="more" data-next>${d.next}</button>
       </div>
-      <div class="stops">
-        ${t.tour.shots.map(s => `<h3>${s.title}</h3>
-        <ul>
-          ${s.stops.map(([name, text], k) => `<li><button data-stop-shot="${s.id}" data-spot="${spots[s.id][k].join(',')}"><b>${name}</b></button><p>${text}</p></li>`).join('\n          ')}
-        </ul>`).join('\n        ')}
-        <button class="btn next" data-next>${t.tour.next}</button>
-      </div>
+      <p class="hint" data-hint>${d.focus}</p>
     </div>
   </div>
 </section>
 
-<section class="play" id="play" data-stop="play">
+<section class="features" id="features" data-sec="features">
   <div class="wrap">
-    <h2>${t.play.title}</h2>
-    <p class="intro">${t.play.intro}</p>
-    <div class="tasks">${Object.entries(t.play.tasks).map(([k, v]) => `<button class="btn" data-task="${k}">${v}</button>`).join('')}</div>
-    <div class="term" data-perch="play" data-at="0.85">
-      <div class="log" data-log role="log" aria-label="${esc(t.play.label)}" tabindex="0"></div>
-      <div class="ask" data-ask hidden></div>
-      <form class="prompt" data-form><label><span aria-hidden="true">›</span><input data-input autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" placeholder="${esc(t.play.placeholder)}" aria-label="${esc(t.play.placeholder)}"></label><button>${t.play.send}</button></form>
-      <div class="status"><b>nyxar</b> <span data-model>claude-opus-5-5</span> <span>auto-edit</span> <span class="cost" data-cost>$0.00</span></div>
+    <h2>${t.features.title}</h2>
+    <div class="tiles">
+    ${Object.keys(stills).map(tile).join('\n    ')}
     </div>
-  </div>
-</section>
-
-<section class="moods" data-stop="moods">
-  <div class="wrap">
-    <div class="stage"><canvas class="moon" data-moon aria-hidden="true"></canvas><i class="branch" data-perch="moods" data-at="0.5" data-size="big" data-tone="ink"></i></div>
-    <div>
-      <h2>${t.moods.title}</h2>
-      <p class="intro">${t.moods.intro}</p>
-      <div class="moodlist">${t.moods.list.map(([m, name]) => `<button data-mood="${m}" aria-pressed="false">${name}</button>`).join('')}</div>
-    </div>
-  </div>
-</section>
-
-<section class="more" data-stop="more">
-  <div class="wrap">
-    <h2><span data-perch="more" data-at="0.85">${t.more.title}</span></h2>
     <dl>
-      ${t.more.list.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('\n      ')}
+      ${t.features.more.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('\n      ')}
     </dl>
   </div>
 </section>
-</div>
 
-<div class="day">
-<canvas class="sky" data-sky="dawn" aria-hidden="true"></canvas>
-<section class="setup" id="install" data-stop="install">
+<section class="themes" id="themes" data-sec="themes">
   <div class="wrap">
-    <h2><span data-perch="install" data-at="0.8" data-tone="ink">${t.install.title}</span></h2>
+    <h2>${t.themes.title}</h2>
+    <p class="intro">${t.themes.intro}</p>
+    <form class="stage" data-themes data-look="dark">
+      <div class="picks">
+        <fieldset class="seg"><legend>${t.themes.theme}</legend>${radio('look', 'dark', t.themes.dark, true)}${radio('look', 'light', t.themes.light)}</fieldset>
+        <fieldset class="dots"><legend>${t.themes.palette}</legend>${Object.keys(PALETTES).map((p, i) => radio('colors', p, `${swatch(p)}<b>${t.themes.palettes[p]}</b>`, !i)).join('')}</fieldset>
+      </div>
+      <div class="term"><canvas data-screen role="img" aria-label="${d.screen}"></canvas></div>
+    </form>
+  </div>
+</section>
+
+<section class="yux" id="yux" data-sec="yux" data-yux>
+  <div class="wrap">
+    <h2>${t.yux.title}</h2>
+    <p class="intro">${t.yux.intro}</p>
+  </div>
+  <div class="field" data-field role="img" aria-label="${t.yux.stage}">
+    <canvas data-hero-bat width="152" height="64"></canvas>
+    <p class="score">${t.yux.score} <b data-score>0</b></p>
+  </div>
+  <div class="wrap">
+    <div class="moods">${t.yux.moods.map(([m, name]) => `<button data-mood="${m}" aria-pressed="false">${name}</button>`).join('')}</div>
+  </div>
+</section>
+
+<section class="keys" id="keys" data-sec="keys">
+  <div class="wrap">
+    <h2>${t.keys.title}</h2>
+    <p class="intro">${t.keys.intro}</p>
+    <div class="acts">${t.keys.list.map(([k, name], i) => `<button data-act="${i}" aria-pressed="${!i}">${esc(name)}</button>`).join('')}</div>
+    <p class="act" data-act-text aria-live="polite"></p>
+    <div class="board" role="group" aria-label="${t.keys.board}">${KEYS.map(r => `<div>${r.split(' ').map(k => `<button data-key="${esc(k)}" tabindex="-1">${k === 'space' ? '' : k === 'back' ? '⌫' : esc(k)}</button>`).join('')}</div>`).join('')}</div>
+  </div>
+</section>
+
+<section class="config" id="config" data-sec="config">
+  <div class="wrap">
+    <h2>${t.config.title}</h2>
+    <p class="intro">${t.config.intro}</p>
+    <div class="split">
+      <form data-config autocomplete="off">
+        <label class="f"><span>${t.config.provider}</span>${select('provider', Object.entries(PROVIDERS).map(([k, [name]]) => [k, name]))}</label>
+        <label class="f"><span>${t.config.model}</span><input name="model" value="claude-opus-5-5" list="models" spellcheck="false"><datalist id="models"></datalist></label>
+        <fieldset class="seg wide"><legend>${t.config.effort}</legend>${['low', 'medium', 'high', 'xhigh', 'max'].map(e => radio('effort', e, e, e === 'high')).join('')}</fieldset>
+        <fieldset class="seg wide"><legend>${t.config.mode}</legend>${Object.entries(t.config.modes).map(([k, v], i) => radio('permission_mode', k, v, !i)).join('')}</fieldset>
+        <fieldset class="seg"><legend>${t.config.theme}</legend>${radio('theme', 'mono_dark', t.config.dark, true)}${radio('theme', 'mono_light', t.config.light)}</fieldset>
+        <fieldset class="seg"><legend>${t.config.language}</legend>${radio('language', 'ru', 'Русский', t.lang === 'ru')}${radio('language', 'en', 'English', t.lang === 'en')}</fieldset>
+        <label class="f"><span>${t.config.palette}</span>${select('palette', Object.entries(t.themes.palettes))}</label>
+        <label class="f"><span>${t.config.budget}</span><input name="budget_usd" type="number" min="0" step="0.5" inputmode="decimal" placeholder="${t.config.noBudget}"></label>
+        <label class="f full"><span>${t.config.allow}</span><input name="allow_commands" value="cargo test, git status" spellcheck="false"></label>
+        <label class="switch full"><input type="checkbox" name="pet" checked><span>${t.config.pet}</span></label>
+      </form>
+      <div class="file"><p><b>${t.config.file}</b><button class="btn" data-copy="toml">${t.copy}</button></p><pre data-toml tabindex="0"></pre></div>
+    </div>
+  </div>
+</section>
+
+<section class="setup" id="install" data-sec="install">
+  <div class="wrap">
+    <h2>${t.install.title}</h2>
     ${install(t, 'b')}
     <ol>
       ${t.install.steps.map(([k, v]) => `<li><b>${k}</b><p>${v}</p></li>`).join('\n      ')}
     </ol>
-    <p>${t.install.files} <a href="${REPO}/releases/latest">${t.install.filesLink}</a>.</p>
+    <p class="small">${t.install.files} <a href="${REPO}/releases/latest">${t.install.filesLink}</a>.</p>
   </div>
 </section>
-<section class="faq">
+
+<section class="faq" id="faq" data-sec="faq">
   <div class="wrap">
     <h2>${t.faq.title}</h2>
     <div>
@@ -195,35 +322,40 @@ const page = (t, path) => {
     </div>
   </div>
 </section>
-<footer data-stop="foot">
-  <i class="wire" data-perch="foot" data-at="0.5" data-tone="ink" data-hang></i>
+</main>
+
+<footer data-hero data-sec="foot" data-yux>
   <div class="wrap">
-    <p>${t.foot.night}</p>
     <nav>
       <a href="${REPO}">GitHub</a>
       <a href="${REPO}/blob/main/CHANGELOG.md">${t.foot.changes}</a>
       <a href="${REPO}/issues">${t.foot.issues}</a>
       <a href="${REPO}/blob/main/LICENSE">${t.foot.license}</a>
-      <a href="${other}" hreflang="${path ? 'ru' : 'en'}">${t.nav.other}</a>
+      <a href="${other}" hreflang="${otherLang}" lang="${otherLang}">${t.other}</a>
+      <a href="#top">${t.foot.top}</a>
     </nav>
+    <div class="name"><i aria-hidden="true"></i><button class="bat" data-bat="idle" aria-label="${t.yux.pet}"><canvas width="152" height="64"></canvas></button></div>
   </div>
 </footer>
-</div>
-</main>
 
-<button class="yux" data-yux aria-label="${esc(t.yux.pet)}" hidden><canvas width="152" height="64"></canvas></button>
-<p class="say" data-say hidden aria-hidden="true"></p>
+<aside class="dock" data-dock hidden>
+  <div class="tip" data-tip hidden><p data-tip-text></p><button data-tip-next>${t.yux.next}</button><button class="x" data-tip-close aria-label="${t.yux.close}"></button></div>
+  <button class="bat" data-bat="idle" aria-label="${t.yux.pet}"><canvas width="152" height="64"></canvas></button>
+</aside>
 <script type="application/json" id="data">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>
-<script type="application/json" id="play-text">${JSON.stringify(t.play.t, (k, v) => (typeof v === 'function' ? v('{}') : v)).replace(/</g, '\\u003c')}</script>
-<script type="module" src="${a('site.js')}"></script>
+<script type="module" src="${up}site.js?v=${scriptTag}"></script>
 </body>
 </html>
 `
 }
 
+// The glyphs go into the script, so that the page needs one request less.
+const script = read('site.js').toString().replace(/^import .*glyphs\.js'\r?\n/m, () => read('glyphs.js').toString().replace(/^export /gm, ''))
+const scriptTag = createHash('sha256').update(script).digest('hex').slice(0, 8)
 rmSync(out, { recursive: true, force: true })
 mkdirSync(join(out, 'en'), { recursive: true })
-for (const f of ['fonts', 'shots', 'style.css', 'site.js', 'yux.json', 'yux-hat.json', 'og.png', 'icon.png']) cpSync(join(here, f), join(out, f), { recursive: true })
+writeFileSync(join(out, 'site.js'), script)
+for (const f of ['fonts', 'film', 'style.css', 'yux.json', 'yux-hat.json', 'og.png', 'icon.png']) cpSync(join(here, f), join(out, f), { recursive: true })
 const extra = process.env.GOOGLE_SITE_VERIFICATION ? `<meta name="google-site-verification" content="${esc(process.env.GOOGLE_SITE_VERIFICATION)}">` : ''
 const write = (f, s) => writeFileSync(join(out, f), s)
 write('index.html', page(ru, '').replace('<!-- verification -->\n', extra))
