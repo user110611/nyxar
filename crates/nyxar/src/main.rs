@@ -120,6 +120,7 @@ async fn run(cli: Cli) -> Result<Option<Vec<String>>> {
     if first_run && let Some(l) = std::env::var("LANG").ok().and_then(|l| i18n::known(&l)) {
         cfg.language = l.into();
     }
+    i18n::set_language(&cfg.language);
 
     match cli.command {
         Some(Cmd::Doctor) => {
@@ -127,7 +128,6 @@ async fn run(cli: Cli) -> Result<Option<Vec<String>>> {
             return Ok(None);
         }
         Some(Cmd::Update) => {
-            i18n::set_language(&cfg.language);
             let Some(version) = update::check().await? else {
                 println!("nyxar {} · {}", update::CURRENT, i18n::tr("this is the latest version", "это последняя версия"));
                 return Ok(None);
