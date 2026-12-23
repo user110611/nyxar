@@ -952,7 +952,7 @@ if (!still.matches) {
   // Only what the reader has not seen yet.
   for (const el of $$('[data-lit], [data-rise]')) if (el.getBoundingClientRect().top > innerHeight * .93) { el.classList.add('wait'); eye.observe(el) }
 
-  // The windows lie back and stand up as they come closer.
+  // The windows lie back and stand up as they come closer. Once up, they stay up.
   const tilts = $$('[data-tilt]').map(el => ({ el, at: null }))
   // A question lights up as it comes into the window, its answer follows, and the line beside them shows how much of the picture has gone by.
   const asked = $$('[data-beside]').map(row => ({ row, list: $('.asked', row), gone: 0, qa: $$('.qa', row).map(el => ({ el, at: 0 })) }))
@@ -963,7 +963,7 @@ if (!still.matches) {
     last = t
     for (const x of tilts) {
       const top = x.el.offsetParent.getBoundingClientRect().top + x.el.offsetTop
-      const to = clamp((top - innerHeight * .3) / (innerHeight * .6), 0, 1)
+      const to = Math.min(x.at ?? 1, clamp((top - innerHeight * .3) / (innerHeight * .6), 0, 1))
       x.at = x.at === null ? to : x.at + (to - x.at) * k
       if (Math.abs(to - x.at) < .002) x.at = to; else busy = true
       x.el.style.transform = x.at ? `perspective(1600px) rotateX(${x.at * 14}deg) scale(${1 - x.at * .05})` : ''
