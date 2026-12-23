@@ -7,7 +7,7 @@
   <a href="https://github.com/user110611/nyxar/releases/latest"><img src="https://img.shields.io/github/v/release/user110611/nyxar?style=flat-square&color=333" alt="Release"></a>
   <a href="https://github.com/user110611/nyxar/releases"><img src="https://img.shields.io/github/downloads/user110611/nyxar/total?style=flat-square&color=333" alt="Downloads"></a>
   <a href="https://github.com/user110611/nyxar/stargazers"><img src="https://img.shields.io/github/stars/user110611/nyxar?style=flat-square&color=333" alt="Stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/user110611/nyxar?style=flat-square&color=333" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-all%20rights%20reserved-333?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/rust-2024-333?style=flat-square&logo=rust" alt="Rust">
 </p>
 
@@ -207,4 +207,4 @@ Screenshots are real frames from nyxar's renderer with staged example content (`
 
 ## Лицензия
 
-[MIT](LICENSE)
+Все права защищены, условия в файле [LICENSE](LICENSE). Коротко: nyxar бесплатный, код можно читать, собирать и менять для себя, делать форк на GitHub и присылать pull request. Переносить код в другие проекты, продавать его или выдавать за свой без письменного разрешения нельзя. Версии до 0.4.1 включительно вышли под MIT.

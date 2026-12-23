@@ -1,21 +1,40 @@
-MIT License
+Nyxar License
 
-Copyright (c) 2026 user110611
+Copyright (c) 2026 user110611. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+The source code of nyxar is published so that people can read it, check it and
+help to improve it. It is not open source software: every right that is not
+given below stays with the copyright holder.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+You may, free of charge:
+
+1. Download, install and run nyxar for any purpose, at home and at work.
+2. Read the source code, and build and change it for your own use.
+3. Fork the repository on GitHub and publish your changes in that fork, as long
+   as this license and the copyright notice stay in place, and send your
+   changes back as pull requests.
+
+Without written permission of the copyright holder you may not:
+
+1. Copy the source code, or parts of it, into another project or product.
+2. Sell nyxar or modified versions of it, or offer them as a paid product or
+   service.
+3. Distribute nyxar or modified versions of it anywhere except in a fork on
+   GitHub as described above.
+4. Present nyxar or its code as your own work, publish it under another name,
+   or remove this license or the copyright notice.
+
+By sending a pull request you confirm that you have the right to submit the
+change, and you allow the copyright holder to use, change, distribute and
+license it as part of nyxar, without limit of time and free of charge.
+
+Libraries, fonts and other third-party components stay under their own
+licenses. Versions of nyxar up to and including 0.4.1 were released under the
+MIT License, and copies of those versions stay under it.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

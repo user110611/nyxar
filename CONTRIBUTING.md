@@ -31,3 +31,4 @@ cargo run -p nyxar
 2. `cargo test` и `cargo clippy` проходят.
 3. Если меняется интерфейс, обновите скриншоты: `NYXAR_SCREENSHOTS=1 cargo test -p nyxar screenshots`.
 4. Опишите, что изменилось и как это проверить.
+5. Отправляя pull request, вы соглашаетесь с условиями из [LICENSE](LICENSE): автор nyxar может использовать ваше изменение как часть проекта.
