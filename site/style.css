@@ -13,7 +13,7 @@
 * { box-sizing: border-box; margin: 0 }
 html { scroll-behavior: smooth; scroll-padding-top: 96px; background: #000; -webkit-text-size-adjust: 100% }
 body { font: 400 1.0625rem/1.55 Geo, system-ui, sans-serif; color: #fff; overflow-x: clip }
-section, footer { position: relative; margin-top: -1px; --ink: #fff; --soft: #a6a6a6; --line: #ffffff2e; --fill: #ffffff14; --back: #000; color: var(--ink) }
+section, footer { position: relative; margin-top: -3px; --ink: #fff; --soft: #a6a6a6; --line: #ffffff2e; --fill: #ffffff14; --back: #000; color: var(--ink) }
 .features, .themes, .config, .setup, .faq { --ink: #000; --soft: #595959; --line: #00000024; --fill: #0000000d; --back: #fff; background: #fff }
 .wrap { max-width: 1240px; margin: 0 auto; padding: 0 var(--gap) }
 h1, h2, h3 { font-weight: 600; line-height: 1.06; letter-spacing: -.025em; font-variation-settings: "SHRP" 100; text-wrap: balance }
@@ -52,7 +52,10 @@ legend { padding: 0 }
 .burger[aria-expanded=true] i::before { transform: rotate(-90deg) }
 
 /* ---- Hero ---- */
-.hero { padding: clamp(150px, 21vh, 210px) 0 76px; background: radial-gradient(circle 46vw at var(--x, 24%) var(--y, 34%), #ffffff24, transparent 70%), #000 }
+.hero { padding: clamp(150px, 21vh, 210px) 0 76px; isolation: isolate; background: #000 }
+/* The light goes out before the edge, or the edge shows. */
+.hero::before, .field::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none }
+.hero::before { background: radial-gradient(circle 46vw at var(--x, 24%) var(--y, 34%), #ffffff24, transparent 70%); -webkit-mask: linear-gradient(#000 35%, transparent); mask: linear-gradient(#000 35%, transparent) }
 .name { position: relative }
 .name > i { display: block; aspect-ratio: 33 / 5; -webkit-mask: var(--mark) 0 0 / 100% 100% no-repeat; mask: var(--mark) 0 0 / 100% 100% no-repeat; background: radial-gradient(circle max(30vw, 260px) at var(--nx, 24%) var(--ny, 40%), #fff 0%, #f2f2f2 16%, #bdbdbd 36%, #6e6e6e 62%, #333 88%, #262626 100%) }
 .bat canvas { width: 100%; height: auto; image-rendering: pixelated }
@@ -169,8 +172,11 @@ dd { margin: 8px 0 0; color: var(--soft) }
 .dots input:checked + span { border-color: var(--ink) }
 
 /* ---- Yux ---- */
-.yux { padding: 340px 0 90px; background: linear-gradient(0deg, var(--down)) 0 0 / 100% 340px no-repeat, #000 }
-.field { position: relative; height: clamp(360px, 60vh, 560px); margin-top: 20px; overflow: hidden; touch-action: pan-y; cursor: crosshair; background: radial-gradient(circle 420px at var(--x, 50%) var(--y, 50%), #ffffff3d, #ffffff14 45%, transparent 100%) }
+/* The plain color starts below the edge, where it would show as a thin line. */
+.yux, .config { --h: 340px }
+.yux { padding: var(--h) 0 90px; background: linear-gradient(0deg, var(--down)) 0 0 / 100% var(--h) no-repeat, linear-gradient(#000, #000) 0 calc(var(--h) - 2px) / 100% 100% no-repeat }
+.field { position: relative; height: clamp(360px, 60vh, 560px); margin-top: 20px; overflow: hidden; touch-action: pan-y; cursor: crosshair; isolation: isolate }
+.field::before { background: radial-gradient(circle 420px at var(--x, 50%) var(--y, 50%), #ffffff3d, #ffffff14 45%, transparent 100%); -webkit-mask: linear-gradient(transparent, #000 35%, #000 65%, transparent); mask: linear-gradient(transparent, #000 35%, #000 65%, transparent) }
 .field canvas { position: absolute; left: 0; top: 0; width: var(--size, 190px); image-rendering: pixelated; will-change: transform }
 .fly { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%; background: radial-gradient(#fff 0 12%, #ffffff70 22%, #ffffff1f 50%, transparent 70%); will-change: transform }
 .score { position: absolute; left: 0; right: 0; bottom: 18px; text-align: center; color: var(--soft); pointer-events: none }
@@ -197,7 +203,7 @@ dd { margin: 8px 0 0; color: var(--soft) }
 .board [data-key=space] { flex-grow: 7 }
 
 /* ---- Config ---- */
-.config { padding: 340px 0 130px; background: linear-gradient(var(--down)) 0 0 / 100% 340px no-repeat, #fff }
+.config { padding: var(--h) 0 130px; background: linear-gradient(var(--down)) 0 0 / 100% var(--h) no-repeat, linear-gradient(#fff, #fff) 0 calc(var(--h) - 2px) / 100% 100% no-repeat }
 .split { margin-top: 44px; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 48px; align-items: start }
 .config form { display: grid; grid-template-columns: 1fr 1fr; gap: 26px 24px }
 .full, .seg.wide { grid-column: 1 / -1 }
@@ -238,11 +244,11 @@ summary::after { transform: rotate(90deg) }
 details[open] summary::after { transform: none }
 details p { padding: 0 44px 26px 0; color: #404040; max-width: 66ch }
 
-footer { padding: 420px 0 0; overflow: hidden; background: radial-gradient(circle 44vw at var(--x, 70%) var(--y, 80%), #ffffff24, transparent 70%), linear-gradient(0deg, var(--down)) 0 0 / 100% 400px no-repeat, #000 }
+footer { padding: 420px 0 clamp(48px, 7vw, 110px); overflow: hidden; background: radial-gradient(circle 44vw at var(--x, 70%) var(--y, 80%), #ffffff24, transparent 70%), linear-gradient(0deg, var(--down)) 0 0 / 100% 400px no-repeat, linear-gradient(#000, #000) 0 398px / 100% 100% no-repeat }
 footer nav { display: flex; flex-wrap: wrap; gap: 14px 28px; justify-content: center }
 footer nav a { color: #cfcfcf; text-decoration: none }
 footer nav a:hover { color: #fff; text-decoration: underline }
-footer .name { margin-top: clamp(130px, 14vw, 190px); margin-bottom: -4.4vw }
+footer .name { margin-top: clamp(130px, 14vw, 190px) }
 
 /* ---- Yux keeps company in the corner ---- */
 .dock { position: fixed; z-index: 15; right: 20px; bottom: 20px; display: flex; align-items: flex-end; gap: 10px; pointer-events: none; animation: come .5s var(--ease) }
@@ -293,7 +299,7 @@ footer .name { margin-top: clamp(130px, 14vw, 190px); margin-bottom: -4.4vw }
   .setup li { display: grid; grid-template-columns: 56px 1fr; column-gap: 12px }
   .setup li::before { grid-row: span 2; font-size: 3.5rem }
   .file { position: static }
-  .yux, .config { padding-top: 240px; background-size: 100% 240px, auto }
+  .yux, .config { --h: 240px }
   .hint { display: none }
 }
 @media (max-width: 720px) { .term .shot { display: none } }
