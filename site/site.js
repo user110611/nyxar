@@ -51,7 +51,7 @@ function glide(box, chosen) {
       }
       if (box.matches('.seg')) {
         const last = $('label:last-of-type', box)
-        const wide = Math.max(...$$('label', box).map(l => l.offsetLeft + l.offsetWidth))
+        const all = $$('label', box), wide = Math.max(...all.map(l => l.offsetLeft + l.offsetWidth)) - Math.min(...all.map(l => l.offsetLeft))
         box.style.setProperty('--sw', wide + 'px')
         box.style.setProperty('--sh', last.offsetTop + last.offsetHeight - $('label', box).offsetTop + 'px')
       }
@@ -680,7 +680,7 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
 {
   const field = $('[data-field]'), canvas = $('[data-hero-bat]'), score = $('[data-score]'), buttons = $$('[data-mood]')
   const bat = new Bat(canvas, 'idle')
-  let W = 0, H = 0, size = 190, raf = 0, last = 0, lead = null, led = false, count = 0, on = false, placed = false
+  let W = 0, H = 0, size = 190, raf = 0, last = 0, lead = null, rest = null, led = false, count = 0, on = false, placed = false
   const held = new Set()
   const at = { x: 0, y: 0 }
   const flies = Array.from({ length: 6 }, () => {
@@ -732,7 +732,7 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
       const go = (a, b) => (held.has(a) ? 1 : 0) - (held.has(b) ? 1 : 0), dx = go('right', 'left'), dy = go('down', 'up'), far = Math.hypot(dx, dy) || 1
       lead = inside((lead ?? at).x + dx / far * 620 * dt, (lead ?? at).y + dy / far * 620 * dt)
     }
-    const to = lead ?? home(), w = 11
+    const to = lead ?? (rest ? inside(rest.x, rest.y) : home()), w = 11
     for (const c of ['x', 'y']) {
       speed[c] += (w * w * (to[c] - at[c]) - 2 * w * speed[c]) * dt
       at[c] += speed[c] * dt
@@ -777,12 +777,17 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
   addEventListener('keyup', e => held.delete(ways[e.code]))
   addEventListener('blur', () => held.clear())
   field.addEventListener('blur', () => held.clear())
+  // He plays it where he is, and the pointer gets him back only on his own ground.
   buttons.forEach(b => b.addEventListener('click', () => {
+    // Where he would come to rest by himself: no way back after it.
+    if (lead) rest = { x: at.x + speed.x / 11, y: at.y + speed.y / 11 }
     lead = null
+    led = false
+    held.clear()
     bat.mine = true
     bat.set(b.dataset.mood)
     buttons.forEach(x => x.setAttribute('aria-pressed', x === b))
-    if (still.matches) { Object.assign(at, home()); paint(0) }
+    if (still.matches) paint(0)
   }))
   new ResizeObserver(measure).observe(field)
   measure()
@@ -825,11 +830,36 @@ addEventListener('resize', () => { if (themesSeen && themeScreen.narrow !== them
 /* ---- Bar, and Yux in the corner ---- */
 
 const bar = $('.bar'), links = $('#links'), burger = $('.burger')
-const menu = open => { links.classList.toggle('open', open); burger.setAttribute('aria-expanded', open) }
+const langs = $('#langs'), lang = $('.lang')
+const tongues = open => { langs.classList.toggle('open', open); lang.setAttribute('aria-expanded', open) }
+const menu = open => { links.classList.toggle('open', open); burger.setAttribute('aria-expanded', open); if (open) tongues(false) }
 burger.addEventListener('click', () => menu(!links.classList.contains('open')))
 links.addEventListener('click', () => menu(false))
-addEventListener('keydown', e => { if (e.key === 'Escape' && links.classList.contains('open')) { menu(false); burger.focus() } })
-document.addEventListener('click', e => { if (!e.target.closest('.bar')) menu(false) })
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return
+  if (links.classList.contains('open')) { menu(false); burger.focus() }
+  if (langs.classList.contains('open')) { tongues(false); lang.focus() }
+})
+document.addEventListener('click', e => { if (!e.target.closest('.bar')) menu(false); if (!e.target.closest('.tongue')) tongues(false) })
+
+// The language: the choice is remembered, and the new page opens at the same place.
+lang.addEventListener('click', () => { const open = !langs.classList.contains('open'); menu(false); tongues(open) })
+langs.addEventListener('click', e => {
+  const a = e.target.closest('a')
+  if (!a) return
+  try { localStorage.setItem('lang', a.dataset.lang) } catch {}
+  if (a.hasAttribute('aria-current')) { e.preventDefault(); tongues(false); lang.focus(); return }
+  a.hash = here.id || ''
+})
+$('.tongue').addEventListener('keydown', e => {
+  const all = $$('#langs a'), n = all.indexOf(document.activeElement), open = langs.classList.contains('open')
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
+  if (!step) return
+  e.preventDefault()
+  if (!open) tongues(true)
+  all[n < 0 ? (step > 0 ? 0 : all.length - 1) : (n + step + all.length) % all.length].focus()
+})
+$('.tongue').addEventListener('focusout', e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) tongues(false) })
 
 const dock = $('[data-dock]'), tip = $('[data-tip]'), tipText = $('[data-tip-text]'), secs = $$('[data-sec]')
 let here = secs[0], tipTimer = 0, loves = 0

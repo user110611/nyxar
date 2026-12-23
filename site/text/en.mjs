@@ -2,8 +2,7 @@ export default {
   lang: 'en',
   title: 'Nyxar CLI: AI coding agent for your terminal',
   description: 'Nyxar CLI reads your project, edits files and runs commands with any LLM: Claude, OpenAI, Gemini, Ollama. Free, a single binary for Windows, macOS and Linux.',
-  other: 'Русский', otherShort: 'RU',
-  menu: 'Menu',
+  menu: 'Menu', language: 'Language',
   nav: { demo: 'Try it', features: 'Features', themes: 'Themes', yux: 'Yux', config: 'Set up', install: 'Install' },
   h1: 'Nyxar CLI. A coding agent that lives in your terminal',
   lede: 'It reads the project, edits files, runs the tests and asks you before every risky step. You pick the model.',
@@ -76,7 +75,7 @@ export default {
   yux: {
     pet: 'Pet Yux',
     title: 'Yux the bat',
-    intro: 'Yux sits next to the prompt and shows what nyxar is doing. Here you can take the bat out: lead with the cursor or a finger and collect fireflies.',
+    intro: 'Yux sits next to the prompt and shows what nyxar is doing. Here you can take the bat out: lead with the cursor, a finger or the arrow keys and collect fireflies.',
     stage: 'A playground where Yux catches fireflies',
     score: 'Fireflies',
     moods: [

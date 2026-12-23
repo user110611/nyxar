@@ -4,11 +4,35 @@ import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ru from './text/ru.mjs'
-import en from './text/en.mjs'
 import { glyph, plain, tint } from './glyphs.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
+// The languages of the site as the list shows them. Russian lies at the root, the others in folders of their own.
+const LANGS = {
+  en: 'English', ru: 'Русский', zh: '简体中文', es: 'Español', hi: 'हिन्दी', ar: 'العربية', pt: 'Português', fr: 'Français',
+  de: 'Deutsch', ja: '日本語', ko: '한국어', id: 'Bahasa Indonesia', tr: 'Türkçe', it: 'Italiano', pl: 'Polski', uk: 'Українська',
+}
+const EXACT = { zh: 'zh-Hans', pt: 'pt-BR' }
+const folder = lang => (lang === 'ru' ? '' : `${lang}/`)
+const texts = {}
+for (const lang of Object.keys(LANGS)) texts[lang] = (await import(`./text/${lang}.mjs`)).default
+const { ru, en } = texts
+// Every language has to say everything: a gap stops the build and not the reader.
+const same = (a, b, at) => {
+  if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b)) throw new Error(`${at}: missing or of another kind`)
+  if (Array.isArray(a) && a.length !== b.length) throw new Error(`${at}: ${b.length} instead of ${a.length}`)
+  if (a && typeof a === 'object') for (const k of Object.keys(a)) same(a[k], b[k], `${at}.${k}`)
+  if (typeof b === 'string' && !b.trim()) throw new Error(`${at}: empty`)
+}
+for (const [lang, t] of Object.entries(texts)) {
+  t.demo.keys ??= en.demo.keys
+  t.config.file ??= en.config.file
+  t.missing ??= en.missing
+  same(en, t, lang)
+  if (t.lang !== lang) throw new Error(`${lang}: lang says ${t.lang}`)
+}
+// nyxar itself speaks two languages, so the recordings do too.
+const shown = t => (t.lang === 'ru' ? 'ru' : 'en')
 const out = join(here, 'dist')
 const SITE = process.env.SITE_URL || 'https://user110611.github.io/nyxar/'
 const REPO = 'https://github.com/user110611/nyxar'
@@ -83,7 +107,7 @@ const stills = {
   plan: ['plan', (s, t) => t.includes('Bash(cargo test)') && t.includes('2/4'), t => t.includes('Cargo.toml'), 0, 9, 0, 52],
 }
 const place = (t, id) => {
-  const [scene, frame, row, up, rows, x, cols] = stills[id], f = film(t.lang, scene)
+  const [scene, frame, row, up, rows, x, cols] = stills[id], f = film(shown(t), scene)
   const n = f.states.findIndex((s, n) => frame(s, lines(f, s).join('\n'), n)), s = f.states[n]
   return { f, s, n, scene, crop: [x, lines(f, s).findIndex(row) + up, cols, rows] }
 }
@@ -135,9 +159,10 @@ const icon = {
   again: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5V.8L5.6 4.5 10 8.2V5.5a4.8 4.8 0 1 1-4.8 4.8h-2A6.8 6.8 0 1 0 10 3.5z"/></svg>',
 }
 
+// The root picks the language of the browser, unless one has been chosen in the list. Search engines read the page as it is.
+const choose = `<script>(function(){if(/bot|crawl|spider|slurp|lighthouse/i.test(navigator.userAgent))return;var all=${JSON.stringify(Object.keys(LANGS))},to;try{to=localStorage.getItem('lang')}catch(e){}if(all.indexOf(to)<0){to=(navigator.languages||[navigator.language||'']).map(function(l){return l.toLowerCase().split('-')[0]}).filter(function(l){return all.indexOf(l)>=0})[0]||'en'}if(to!=='ru')location.replace(to+'/'+location.search+location.hash)})()</script>`
 const page = (t, path) => {
   const up = path ? '../' : ''
-  const other = path ? '../' : 'en/', otherLang = path ? 'ru' : 'en'
   const url = SITE + path
   const a = f => `${up}${f}?v=${tag(f)}`
   const d = t.demo
@@ -145,7 +170,7 @@ const page = (t, path) => {
     copy: t.copy, copied: t.copied, copyFailed: t.copyFailed,
     demo: { play: d.play, pause: d.pause, focus: d.focus, focused: d.focused, failed: d.failed, keys: d.keys, names: d.names, notes: Object.fromEntries(SCENES.map(s => [s, d.scenes[s].notes])) },
     yux: { love: t.yux.love, tips: t.yux.tips },
-    films: Object.fromEntries([...SCENES, 'themes'].map(s => [s, ['wide', 'narrow'].map(w => a(`film/${t.lang}-${w}/${s}.json`))])),
+    films: Object.fromEntries([...SCENES, 'themes'].map(s => [s, ['wide', 'narrow'].map(w => a(`film/${shown(t)}-${w}/${s}.json`))])),
     providers: PROVIDERS, yuxFile: a('yux.json'),
     lives: Object.fromEntries(Object.keys(lives).map(id => [id, live(t, id)])),
   }
@@ -177,15 +202,14 @@ const page = (t, path) => {
   const swatch = p => PALETTES[p].map(c => `<i style="background:#${c}"></i>`).join('')
   const select = (name, list) => `<select name="${name}">${list.map(([v, x]) => `<option value="${v}">${x}</option>`).join('')}</select>`
   return `<!DOCTYPE html>
-<html lang="${t.lang}">
+<html lang="${EXACT[t.lang] ?? t.lang}"${t.lang === 'ar' ? ' dir="rtl"' : ''}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(t.title)}</title>
+${path ? '' : choose + '\n'}<title>${esc(t.title)}</title>
 <meta name="description" content="${esc(t.description)}">
 <link rel="canonical" href="${url}">
-<link rel="alternate" hreflang="ru" href="${SITE}">
-<link rel="alternate" hreflang="en" href="${SITE}en/">
+${Object.keys(LANGS).map(l => `<link rel="alternate" hreflang="${l}" href="${SITE}${folder(l)}">`).join('\n')}
 <link rel="alternate" hreflang="x-default" href="${SITE}en/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Nyxar CLI">
@@ -200,7 +224,7 @@ const page = (t, path) => {
 <meta name="color-scheme" content="dark">
 <!-- verification -->
 <link rel="icon" href="${a('icon.png')}" type="image/png">
-<link rel="preload" href="${up}fonts/geologica-${path ? 'latin' : 'cyrillic'}.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="${up}fonts/geologica-${['ru', 'uk'].includes(t.lang) ? 'cyrillic' : 'latin'}.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${a('style.css')}">
 <style>:root{--mark:url("${mark}")}</style>
 <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>
@@ -210,7 +234,10 @@ const page = (t, path) => {
   <nav aria-label="Nyxar CLI">
     <a class="logo" href="#top" aria-label="Nyxar CLI"><i></i></a>
     <div class="links" id="links">${links.map(k => `<a href="#${k}">${t.nav[k]}</a>`).join('')}<a href="${REPO}">GitHub</a></div>
-    <a class="lang" href="${other}" hreflang="${otherLang}" lang="${otherLang}" title="${t.other}">${t.otherShort}</a>
+    <div class="tongue">
+      <button class="lang" aria-expanded="false" aria-controls="langs" aria-label="${t.language}: ${LANGS[t.lang]}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.2a7.8 7.8 0 1 0 0 15.6 7.8 7.8 0 0 0 0-15.6zM2.5 10h15M10 2.2c4.4 4.6 4.4 11 0 15.6M10 2.2c-4.4 4.6-4.4 11 0 15.6"/></svg><span>${t.lang.toUpperCase()}</span><i></i></button>
+      <div class="langs" id="langs">${Object.entries(LANGS).map(([l, name]) => `<a href="${up + folder(l) || './'}" hreflang="${l}" lang="${EXACT[l] ?? l}" dir="${l === 'ar' ? 'rtl' : 'ltr'}" data-lang="${l}"${l === t.lang ? ' aria-current="page"' : ''}>${name}</a>`).join('')}</div>
+    </div>
     <a class="go" href="#install">${t.nav.install}</a>
     <button class="burger" aria-expanded="false" aria-controls="links" aria-label="${t.menu}"><i></i></button>
   </nav>
@@ -238,7 +265,7 @@ const page = (t, path) => {
     ${beside('right', [0, 5], `<div class="player" data-player>
       <div class="tabs" role="tablist" aria-label="${d.screen}">${SCENES.map((s, i) => `<button role="tab" id="tab-${s}" aria-controls="screen" aria-selected="${!i}" tabindex="${i ? -1 : 0}" data-scene="${s}">${d.scenes[s].tab}</button>`).join('')}</div>
       <div class="window" data-tilt>
-        <div class="term" id="screen" role="tabpanel" aria-labelledby="tab-fix" tabindex="0" data-term><canvas data-screen role="img" aria-label="${d.screen}"></canvas>${picture(film(t.lang, 'fix'), film(t.lang, 'fix').states[0], [0, 0, 108, 30], d.screen)}</div>
+        <div class="term" id="screen" role="tabpanel" aria-labelledby="tab-fix" tabindex="0" data-term><canvas data-screen role="img" aria-label="${d.screen}"></canvas>${picture(film(shown(t), 'fix'), film(shown(t), 'fix').states[0], [0, 0, 108, 30], d.screen)}</div>
         <div class="deck" data-deck>
           <p class="note" data-note aria-live="polite">${d.scenes.fix.notes[0]}</p>
           <div class="pad" data-pad></div>
@@ -302,7 +329,7 @@ const page = (t, path) => {
         <fieldset class="seg wide"><legend>${t.config.effort}</legend>${['low', 'medium', 'high', 'xhigh', 'max'].map(e => radio('effort', e, e, e === 'high')).join('')}</fieldset>
         <fieldset class="seg wide"><legend>${t.config.mode}</legend>${Object.entries(t.config.modes).map(([k, v], i) => radio('permission_mode', k, v, !i)).join('')}</fieldset>
         <fieldset class="seg"><legend>${t.config.theme}</legend>${radio('theme', 'mono_dark', t.config.dark, true)}${radio('theme', 'mono_light', t.config.light)}</fieldset>
-        <fieldset class="seg"><legend>${t.config.language}</legend>${radio('language', 'ru', 'Русский', t.lang === 'ru')}${radio('language', 'en', 'English', t.lang === 'en')}</fieldset>
+        <fieldset class="seg"><legend>${t.config.language}</legend>${radio('language', 'ru', 'Русский', t.lang === 'ru')}${radio('language', 'en', 'English', t.lang !== 'ru')}</fieldset>
         <label class="f"><span>${t.config.palette}</span>${select('palette', Object.entries(t.themes.palettes))}</label>
         <label class="f"><span>${t.config.budget}</span><input name="budget_usd" type="number" min="0" step="0.5" inputmode="decimal" placeholder="${t.config.noBudget}"></label>
         <label class="f full"><span>${t.config.allow}</span><input name="allow_commands" value="cargo test, git status" spellcheck="false"></label>
@@ -320,7 +347,7 @@ const page = (t, path) => {
     <ol>
       ${t.install.steps.map(([k, v]) => `<li data-rise><b>${k}</b><p>${v}</p></li>`).join('\n      ')}
     </ol>
-    <p class="small">${t.install.files} <a href="${REPO}/releases/latest">${t.install.filesLink}</a>.</p>`)}
+    <p class="small">${t.install.files} <a href="${REPO}/releases/latest">${t.install.filesLink}</a>${t.install.end ?? '.'}</p>`)}
   </div>
 </section>
 
@@ -333,7 +360,6 @@ const page = (t, path) => {
       <a href="${REPO}/blob/main/CHANGELOG.md">${t.foot.changes}</a>
       <a href="${REPO}/issues">${t.foot.issues}</a>
       <a href="${REPO}/blob/main/LICENSE">${t.foot.license}</a>
-      <a href="${other}" hreflang="${otherLang}" lang="${otherLang}">${t.other}</a>
       <a href="#top">${t.foot.top}</a>
     </nav>
     <div class="name"><i aria-hidden="true"></i><button class="bat" data-bat="idle" aria-label="${t.yux.pet}"><canvas width="152" height="64"></canvas></button></div>
@@ -355,18 +381,18 @@ const page = (t, path) => {
 const script = read('site.js').toString().replace(/^import .*glyphs\.js'\r?\n/m, () => read('glyphs.js').toString().replace(/^export /gm, ''))
 const scriptTag = createHash('sha256').update(script).digest('hex').slice(0, 8)
 rmSync(out, { recursive: true, force: true })
-mkdirSync(join(out, 'en'), { recursive: true })
+for (const lang of Object.keys(LANGS)) mkdirSync(join(out, folder(lang)), { recursive: true })
 writeFileSync(join(out, 'site.js'), script)
 for (const f of ['fonts', 'film', 'style.css', 'yux.json', 'og.png', 'icon.png']) cpSync(join(here, f), join(out, f), { recursive: true })
 const extra = process.env.GOOGLE_SITE_VERIFICATION ? `<meta name="google-site-verification" content="${esc(process.env.GOOGLE_SITE_VERIFICATION)}">` : ''
 const write = (f, s) => writeFileSync(join(out, f), s)
-write('index.html', page(ru, '').replace('<!-- verification -->\n', extra))
-write('en/index.html', page(en, 'en/').replace('<!-- verification -->\n', extra))
+for (const [lang, t] of Object.entries(texts)) write(`${folder(lang)}index.html`, page(t, folder(lang)).replace('<!-- verification -->\n', extra))
 write('404.html', `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>404, Nyxar CLI</title><link rel="stylesheet" href="${SITE}style.css"></head><body class="missing"><main><h1>404</h1><p>${ru.missing.title}. ${ru.missing.text}</p><p lang="en">${en.missing.title}. ${en.missing.text}</p><p><a href="${SITE}">${ru.missing.home}</a> <a href="${SITE}en/" lang="en">${en.missing.home}</a></p></main></body></html>\n`)
 const day = new Date().toISOString().slice(0, 10)
-const alt = `<xhtml:link rel="alternate" hreflang="ru" href="${SITE}"/><xhtml:link rel="alternate" hreflang="en" href="${SITE}en/"/>`
-write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${['', 'en/'].map(p => `<url><loc>${SITE}${p}</loc><lastmod>${day}</lastmod>${alt}</url>`).join('\n')}\n</urlset>\n`)
+const paths = Object.keys(LANGS).map(folder)
+const alt = Object.keys(LANGS).map(l => `<xhtml:link rel="alternate" hreflang="${l}" href="${SITE}${folder(l)}"/>`).join('')
+write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${paths.map(p => `<url><loc>${SITE}${p}</loc><lastmod>${day}</lastmod>${alt}</url>`).join('\n')}\n</urlset>\n`)
 write('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${SITE}sitemap.xml\n`)
 write(`${INDEXNOW}.txt`, INDEXNOW)
-write('indexnow.json', JSON.stringify({ host: new URL(SITE).host, key: INDEXNOW, keyLocation: `${SITE}${INDEXNOW}.txt`, urlList: [SITE, `${SITE}en/`] }))
+write('indexnow.json', JSON.stringify({ host: new URL(SITE).host, key: INDEXNOW, keyLocation: `${SITE}${INDEXNOW}.txt`, urlList: paths.map(p => SITE + p) }))
 console.log(`nyxar ${version} -> ${out} for ${SITE}`)

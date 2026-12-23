@@ -17,7 +17,7 @@
 * { box-sizing: border-box; margin: 0 }
 html { scroll-behavior: smooth; scroll-padding-top: 92px; background: var(--bg); -webkit-text-size-adjust: 100% }
 /* One dark ground for the whole page. The lights belong to the page and not to its sections, so nothing ends at an edge. */
-body { font: 400 1.0625rem/1.6 Geo, system-ui, sans-serif; color: var(--ink); overflow-x: clip; background:
+body { font: 400 1.0625rem/1.6 var(--text, Geo, system-ui, sans-serif); color: var(--ink); overflow-x: clip; background:
   radial-gradient(1300px 900px at 72% -140px, #3a3a3a, #1c1c1c 42%, transparent 100%) no-repeat,
   radial-gradient(1200px 1000px at 8% 27%, #1b1b1b, transparent) no-repeat,
   radial-gradient(1200px 1000px at 94% 48%, #1b1b1b, transparent) no-repeat,
@@ -54,15 +54,26 @@ legend { padding: 0 }
 .bar::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: #fff; transform: scaleX(var(--read, 0)); transform-origin: 0 }
 .bar nav { max-width: 1360px; margin: 0 auto; height: 64px; padding: 0 var(--gap); display: flex; align-items: center; gap: 8px; font-size: .9375rem }
 .bar a { text-decoration: none; white-space: nowrap }
-.logo { padding: 12px 16px 12px 0 }
+.logo { padding: 12px 0; padding-inline-end: 16px }
 .logo i { display: block; width: 92px; aspect-ratio: 33 / 5; background: linear-gradient(90deg, #fff, #8a8a8a); -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat }
 .links { display: flex; margin: 0 auto }
 .links a, .lang { padding: 7px 12px; border-radius: 9px; color: var(--soft) }
-.links a:hover, .lang:hover, .links a[aria-current] { color: #fff }
+.links a:hover, .lang:hover, .lang[aria-expanded=true], .links a[aria-current] { color: #fff }
+.tongue { position: relative }
+.lang { display: flex; align-items: center; gap: 7px; transition: color .3s }
+.lang svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4 }
+.lang i { width: 7px; height: 7px; margin-top: -4px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform .45s var(--ease) }
+.lang[aria-expanded=true] i { transform: translateY(3px) rotate(225deg) }
+.langs { position: absolute; top: calc(100% + 14px); inset-inline-end: 0; display: grid; grid-template-columns: repeat(2, max-content); gap: 2px; padding: 8px; max-height: calc(100svh - 84px); overflow-y: auto; background: #131313; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 30px 60px -20px #000; opacity: 0; visibility: hidden; transform: translateY(-10px); transition: opacity .3s, transform .45s var(--ease), visibility 0s .3s }
+.langs.open { opacity: 1; visibility: visible; transform: none; transition-delay: 0s }
+.langs a { min-width: 142px; padding: 9px 14px; border-radius: 9px; color: #c4c4c4; text-align: start; transition: color .3s, background .3s; font-family: Geo, system-ui, sans-serif }
+.langs a[dir=rtl] { text-align: end }
+.langs a:hover { background: #ffffff12; color: #fff }
+.langs a[aria-current] { background: #f0f0f0; color: #000 }
 .links .ink { background: #ffffff1a }
 .go { background: #f0f0f0; color: #000; font-weight: 500; padding: 7px 16px; border-radius: 9px; transition: background .3s }
 .go:hover { background: #c9c9c9 }
-.burger { display: none; width: 40px; height: 40px; place-items: center; margin-right: -10px }
+.burger { display: none; width: 40px; height: 40px; place-items: center; margin-inline-end: -10px }
 .burger i, .burger i::before { display: block; width: 18px; height: 2px; background: #fff; transition: transform .4s var(--ease) }
 .burger i::before { content: ""; transform: translateY(7px) }
 .burger i { transform: translateY(-3px) }
@@ -78,7 +89,7 @@ legend { padding: 0 }
 .start .small { margin-top: 14px }
 .bat canvas { width: 100%; height: auto; image-rendering: pixelated }
 .away { opacity: 0 }
-.perch { position: absolute; z-index: 1; right: 28px; bottom: calc(100% - 1px); width: 114px }
+.perch { position: absolute; z-index: 1; inset-inline-end: 28px; bottom: calc(100% - 1px); width: 114px }
 .hero h1 { animation: light 1.5s .1s var(--ease) backwards }
 .hero .lede { animation: rise 1s .35s var(--ease) backwards }
 .hero .install { animation: rise 1s .5s var(--ease) backwards }
@@ -110,9 +121,9 @@ h1, [data-lit], .qa h3 { -webkit-mask: linear-gradient(100deg, #000 calc(var(--l
 .beside.left { grid-template-columns: 272px minmax(0, 1fr) }
 .beside.left > aside { order: -1 }
 .beside + .beside { margin-top: 16px }
-.asked { position: sticky; top: 112px; display: grid; gap: 40px; padding: 4px 0 4px 24px }
+.asked { position: sticky; top: 112px; display: grid; gap: 40px; padding: 4px 0; padding-inline-start: 24px }
 /* The line fills while the picture beside it goes by. */
-.asked::before, .asked::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: #ffffff24 }
+.asked::before, .asked::after { content: ""; position: absolute; inset-inline-start: 0; top: 0; bottom: 0; width: 1px; background: #ffffff24 }
 .asked::after { background: #f0f0f0; transform: scaleY(var(--gone, 0)); transform-origin: 0 0 }
 .qa h3 { --lit: var(--q, 1) }
 .whole { white-space: nowrap }
@@ -140,9 +151,9 @@ h1, [data-lit], .qa h3 { -webkit-mask: linear-gradient(100deg, #000 calc(var(--l
 .term.live .shot { opacity: 0 }
 .shot text { font-variant-ligatures: none !important; font: 400 16.667px var(--mono); white-space: pre }
 
-.deck { padding: 14px 16px 12px 22px; border-top: 1px solid var(--line); background: #101010; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 20px }
+.deck { padding: 14px 16px 12px; padding-inline-start: 22px; border-top: 1px solid var(--line); background: #101010; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 20px }
 .note { min-height: 3.1em; display: flex; align-items: center; line-height: 1.45; font-size: 1rem }
-.run { display: flex; align-items: center; gap: 4px; grid-column: 1 / -1; margin-left: -10px }
+.run { display: flex; align-items: center; gap: 4px; grid-column: 1 / -1; margin-inline-start: -10px }
 .round { flex: none; width: 38px; height: 38px; border-radius: 9px; display: grid; place-items: center; color: #d0d0d0; transition: background .3s, color .3s }
 .round:hover { background: #ffffff17; color: #fff }
 .round svg { width: 18px; height: 18px; grid-area: 1 / 1; fill: currentColor; transition: opacity .3s, transform .4s var(--ease) }
@@ -198,7 +209,7 @@ dd { margin: 6px 0 0; color: var(--soft); font-size: .9375rem; line-height: 1.55
 /* ---- Themes ---- */
 .picks { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 20px 32px; margin-bottom: 24px }
 .stage .term { aspect-ratio: var(--ratio, 108 / 55.5) }
-.stage .window { max-width: min(1120px, max(760px, calc((100svh - 260px) * 1.72))); margin: 0 0 0 auto }
+.stage .window { max-width: min(1120px, max(760px, calc((100svh - 260px) * 1.72))); margin: 0; margin-inline-start: auto }
 legend, .f > span { display: block; margin-bottom: 8px; color: var(--soft); font-size: .9375rem }
 .seg label, .dots label { position: relative; cursor: pointer; display: block }
 .seg input, .dots input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer }
@@ -214,7 +225,7 @@ legend, .f > span { display: block; margin-bottom: 8px; color: var(--soft); font
 .dots label:hover span, .dots input:checked + span { color: #fff }
 .dots .ink { background: #ffffff1a; box-shadow: inset 0 0 0 1px #ffffff38 }
 .dots span i { width: 10px; height: 10px; border-radius: 50% }
-.dots span b { font-weight: 400; margin-left: 5px }
+.dots span b { font-weight: 400; margin-inline-start: 5px }
 
 /* ---- Yux ---- */
 .den { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); overflow: hidden }
@@ -223,8 +234,8 @@ legend, .f > span { display: block; margin-bottom: 8px; color: var(--soft); font
 .field canvas { position: absolute; left: 0; top: 0; width: var(--size, 190px); image-rendering: pixelated; will-change: transform }
 .fly { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%; background: radial-gradient(#fff 0 12%, #ffffff70 22%, #ffffff1f 50%, transparent 70%); will-change: transform }
 .spark { position: absolute; left: -2px; top: -2px; width: 4px; height: 4px; border-radius: 50%; background: #fff; pointer-events: none }
-.score { position: absolute; right: 22px; top: 16px; color: var(--soft); font-size: .9375rem; pointer-events: none }
-.score b { display: inline-block; color: #fff; font-weight: 500; margin-left: 4px; font-variant-numeric: tabular-nums }
+.score { position: absolute; inset-inline-end: 22px; top: 16px; color: var(--soft); font-size: .9375rem; pointer-events: none }
+.score b { display: inline-block; color: #fff; font-weight: 500; margin-inline-start: 4px; font-variant-numeric: tabular-nums }
 .moods { display: flex; flex-wrap: wrap; gap: 4px; padding: 14px; border-top: 1px solid var(--line) }
 .moods button { padding: 7px 13px; border-radius: 9px; color: #c4c4c4; font-size: .9375rem; transition: color .35s, background .35s }
 .moods button:hover { background: #ffffff12; color: #fff }
@@ -248,7 +259,7 @@ legend, .f > span { display: block; margin-bottom: 8px; color: var(--soft); font
 .switch input:checked { background: #f0f0f0 }
 .switch input:checked::before { transform: translateX(18px); background: #0a0a0a }
 .file { position: sticky; top: 92px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); overflow: hidden }
-.file p { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 10px 22px; border-bottom: 1px solid var(--line) }
+.file p { display: flex; align-items: center; justify-content: space-between; padding: 10px; padding-inline-start: 22px; border-bottom: 1px solid var(--line) }
 .file b { font-weight: 500; font-size: .9375rem }
 .file pre { padding: 18px 22px 24px; min-height: 330px; overflow-x: auto; font: 400 .9375rem/1.75 var(--mono) }
 .file pre i { color: #959595 }
@@ -289,6 +300,24 @@ footer nav a:hover { color: #fff }
 .missing main { min-height: 100svh; display: grid; place-content: center; gap: 14px; text-align: center; padding: 24px }
 .missing h1 { font-size: 26vw; line-height: .9; background: linear-gradient(#fff, #222); -webkit-background-clip: text; background-clip: text; color: transparent }
 
+/* ---- Other scripts ---- */
+/* The site brings Latin and Cyrillic letters along. Where words would be put together from two fonts, one of the system takes over. */
+:lang(pl), :lang(tr) { --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif }
+:lang(zh) { --text: Geo, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif }
+:lang(ja) { --text: Geo, "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif }
+:lang(ko) { --text: Geo, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif }
+:lang(hi) { --text: Geo, "Kohinoor Devanagari", "Nirmala UI", "Noto Sans Devanagari", system-ui, sans-serif }
+:lang(ar) { --text: "SF Arabic", "Segoe UI", "Noto Sans Arabic", system-ui, sans-serif }
+:lang(zh) :is(h1, h2, h3), :lang(ja) :is(h1, h2, h3), :lang(ko) :is(h1, h2, h3), :lang(hi) :is(h1, h2, h3), :lang(ar) :is(h1, h2, h3) { letter-spacing: 0; line-height: 1.3 }
+:lang(ko) { word-break: keep-all; overflow-wrap: anywhere }
+:lang(ja) :is(h1, h2, h3) { word-break: auto-phrase }
+/* The program, its commands and its files read from the left in every language. */
+[dir=rtl] :is(.term, .cmd, .view, .run, .pad, .field, .file pre, .switch input) { direction: ltr }
+[dir=rtl] .seg legend, [dir=rtl] .dots legend { float: right }
+[dir=rtl] .f input[name=allow], [dir=rtl] .f input[name=model] { direction: ltr; text-align: left }
+[dir=rtl] .f select { padding: 0 14px 0 36px; background-position: left 14px center }
+[dir=rtl] .pad { justify-content: flex-start }
+
 /* ---- Smaller windows ---- */
 /* The tabs may go on over the questions, there is room above them. */
 @media (min-width: 1181px) { .tabs { overflow: visible; width: auto; margin: 0; padding: 0 0 18px } }
@@ -305,7 +334,8 @@ footer nav a:hover { color: #fff }
   .dock .bat { width: 114px }
   .tip::after { right: 42px }
   .burger { display: grid }
-  .bar .lang { margin-left: auto }
+  .bar .tongue { margin-inline-start: auto; position: static }
+  .langs { top: 72px; inset-inline-end: var(--gap) }
   .links { position: absolute; top: 72px; left: var(--gap); right: var(--gap); flex-direction: column; padding: 8px; background: #131313; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 30px 60px -20px #000; opacity: 0; visibility: hidden; transform: translateY(-10px); transition: opacity .3s, transform .45s var(--ease), visibility 0s .3s }
   .links.inked { position: absolute }
   .links.open { opacity: 1; visibility: visible; transform: none; transition-delay: 0s }
@@ -317,7 +347,7 @@ footer nav a:hover { color: #fff }
   .hero { padding: 116px 0 40px }
   .demo .head { grid-template-columns: minmax(0, 1fr) }
   .hero .wrap { gap: 72px }
-  .perch { width: 95px; right: 20px }
+  .perch { width: 95px; inset-inline-end: 20px }
   .tile, .tile.ask, .tile.limit, .tile.plan { grid-column: 1 / -1 }
   .tile.attach { flex-direction: column; align-items: stretch }
   .about { padding: 22px 22px 4px }
@@ -342,8 +372,10 @@ footer nav a:hover { color: #fff }
 @media (max-width: 560px) {
   body { font-size: 1rem }
   .bar nav { height: 58px }
-  .links { top: 64px }
-  .logo { padding-right: 6px }
+  .links, .langs { top: 64px }
+  .langs { inset-inline: var(--gap); grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .langs a { min-width: 0; padding: 11px 14px }
+  .logo { padding-inline-end: 6px }
   .logo i { width: 76px }
   .go { padding: 7px 12px }
   .cmd { flex-direction: column; align-items: stretch; padding: 6px 14px 14px !important }
@@ -359,11 +391,17 @@ footer nav a:hover { color: #fff }
   .tip { max-width: 230px; margin-right: 4px; font-size: .875rem }
   .tip::after { right: 38px }
 }
+@media (max-width: 400px) {
+  .bar nav { gap: 4px }
+  .lang { padding: 8px }
+  .lang svg { display: none }
+}
 @media (max-width: 350px) {
   .bar nav { padding: 0 12px; gap: 0 }
   .logo i { width: 62px }
-  .lang { padding: 8px }
   .go { padding: 7px 10px; font-size: .875rem }
+  .langs { inset-inline: 8px }
+  .langs a { padding: 11px 10px; font-size: .875rem }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto }
