@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::diff::DiffSummary;
 use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, beyond, command_key, decide};
 use crate::prompt::{COMPACT_PROMPT, SUBAGENT_PROMPT, TITLE_PROMPT, system_prompt};
+use crate::team::{Claims, MateState, TEAM_TOOL};
 use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, target_path, touched_path};
 
 const MAX_STEPS: usize = 150;
@@ -26,6 +27,8 @@ const SUBAGENT_STEPS: usize = 40;
 /// A question to the user about one tool call.
 #[derive(Debug)]
 pub struct PermissionRequest {
+    /// The teammate that asks; None for the active model.
+    pub who: Option<String>,
     pub tool: String,
     pub summary: String,
     /// The full command or input, for the prompt.
@@ -44,6 +47,8 @@ pub enum AgentEvent {
     ToolStart { id: String, name: String, summary: String },
     ToolEnd { id: String, name: String, ok: bool, summary: String, diff: Option<DiffSummary> },
     Permission(PermissionRequest),
+    /// How the teammates of one `team` call are doing.
+    Team { id: String, mates: Vec<MateState> },
     /// A message was added to the history (to persist).
     Message(Value),
     /// The history was replaced (after /compact or /rewind).
@@ -60,12 +65,16 @@ pub enum AgentEvent {
     Done,
 }
 
-/// File contents before a turn changed them, for /rewind.
+/// Files as they were before a turn changed them; None: not there. Teammates
+/// write into the same list.
+pub type Files = Arc<Mutex<Vec<(PathBuf, Option<Vec<u8>>)>>>;
+
+/// Where a turn began, for /rewind.
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
     pub message_index: usize,
     pub prompt: String,
-    pub files: Vec<(PathBuf, Option<String>)>,
+    pub files: Files,
 }
 
 /// Seconds to wait before each new try, unless the provider asks for another time.
@@ -82,7 +91,9 @@ pub struct Agent {
     pub effort: String,
     pub messages: Vec<Value>,
     pub mode: SharedMode,
-    pub rules: SessionRules,
+    pub rules: Arc<Mutex<SessionRules>>,
+    /// Held while a question is open, so there is one at a time.
+    pub(crate) asking: Arc<tokio::sync::Mutex<()>>,
     pub allow_commands: Vec<String>,
     /// Folders outside the project to treat as a part of it.
     pub allow_folders: Vec<String>,
@@ -100,6 +111,14 @@ pub struct Agent {
     pub temperature: Option<f64>,
     /// Provider and model to try when the active one fails.
     pub fallback: Option<(SharedProvider, String)>,
+    /// The other models of this turn, see `team`.
+    pub(crate) team: Vec<Agent>,
+    /// Set for a teammate: its name, its instructions, the files that are
+    /// taken, and where the turn of the lead keeps the files as they were.
+    pub(crate) name: Option<String>,
+    pub(crate) role: String,
+    pub(crate) claims: Option<Claims>,
+    pub(crate) journal: Option<Files>,
 }
 
 pub fn cost_usd(model: &str, u: &Usage) -> f64 {
@@ -131,7 +150,8 @@ impl Agent {
             effort: "high".into(),
             messages: Vec::new(),
             mode: SharedMode::new(PermissionMode::Ask),
-            rules: SessionRules::default(),
+            rules: Arc::default(),
+            asking: Arc::default(),
             allow_commands: Vec::new(),
             allow_folders: Vec::new(),
             cwd,
@@ -146,13 +166,27 @@ impl Agent {
             max_tokens: MAX_ANSWER,
             temperature: None,
             fallback: None,
+            team: Vec::new(),
+            name: None,
+            role: String::new(),
+            claims: None,
+            journal: None,
         }
+    }
+
+    /// Forgets a team that an interrupted turn left behind.
+    pub fn dismiss_team(&mut self) {
+        self.team.clear();
+    }
+
+    fn system(&self) -> String {
+        system_prompt(&self.cwd, self.mode.get()) + &self.team_prompt()
     }
 
     /// Answers a side question with the conversation as context, without
     /// adding anything to the history.
     pub async fn side_question(&self, question: &str) -> Result<String> {
-        let mut req = self.request(system_prompt(&self.cwd, self.mode.get()), self.tool_specs());
+        let mut req = self.request(self.system(), self.tool_specs());
         let mut msgs = req.messages.clone();
         if let Some(last) = msgs.last()
             && last["role"] == "assistant"
@@ -168,7 +202,10 @@ impl Agent {
     }
 
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
-        let mut specs: Vec<ToolSpec> = builtin_tools().iter().map(|t| t.spec()).collect();
+        // The task list on screen is the lead's.
+        let mate = self.name.is_some();
+        let mut specs: Vec<ToolSpec> = builtin_tools().iter().filter(|t| !(mate && t.name == "todo_write")).map(|t| t.spec()).collect();
+        specs.extend(self.team_spec());
         for t in self.mcp.tools() {
             specs.push(ToolSpec {
                 name: t.qualified_name(),
@@ -180,6 +217,10 @@ impl Agent {
     }
 
     fn tool_kind(name: &str) -> ToolKind {
+        // What teammates do is checked call by call.
+        if name == TEAM_TOOL {
+            return ToolKind::Read;
+        }
         builtin_tools().iter().find(|t| t.name == name).map(|t| t.kind).unwrap_or(ToolKind::External)
     }
 
@@ -266,14 +307,14 @@ impl Agent {
 
     /// Runs one user turn to the end.
     pub async fn run(&mut self, user_message: Value, tx: mpsc::UnboundedSender<AgentEvent>) {
-        if let Err(e) = self.run_inner(user_message, &tx).await {
+        if let Err(e) = self.turn(user_message, &tx).await {
             let _ = tx.send(AgentEvent::Error(format!("{e:#}")));
         }
         self.run_hooks("stop", "", &Value::Null).await;
         let _ = tx.send(AgentEvent::Done);
     }
 
-    async fn run_inner(&mut self, user_message: Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
+    pub(crate) async fn turn(&mut self, user_message: Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
         self.close_dangling_calls(tx);
         if self.context_tokens > context_window(&self.model) * 85 / 100 {
             let _ = tx.send(AgentEvent::Warning("Context is almost full; compacting first.".into()));
@@ -282,14 +323,13 @@ impl Agent {
         self.checkpoints.push(Checkpoint {
             message_index: self.messages.len(),
             prompt: prompt_of(&user_message),
-            files: Vec::new(),
+            files: self.journal.clone().unwrap_or_default(),
         });
         self.push(user_message, tx);
 
         let tools = self.tool_specs();
         for _ in 0..MAX_STEPS {
-            let system = system_prompt(&self.cwd, self.mode.get());
-            let req = self.request(system, tools.clone());
+            let req = self.request(self.system(), tools.clone());
             let reply = self.call_model(req, tx).await?;
             self.record_usage(&reply, tx);
             if !reply.content.is_empty() {
@@ -339,6 +379,7 @@ impl Agent {
         };
         let (rtx, rrx) = oneshot::channel();
         let _ = tx.send(AgentEvent::Permission(PermissionRequest {
+            who: self.name.clone(),
             tool: call.name.clone(),
             summary: summary.to_string(),
             detail,
@@ -354,21 +395,30 @@ impl Agent {
 
     /// Checks a call against the rules and asks the user if they leave it
     /// open. The error is what the model gets to read.
-    async fn permit(&mut self, call: &ToolCall, summary: &str, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<(), String> {
+    async fn permit(&self, call: &ToolCall, summary: &str, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<(), String> {
         let kind = Self::tool_kind(&call.name);
         let command = call.input["command"].as_str();
         let outside = target_path(&call.name, &call.input, &self.cwd).and_then(|p| beyond(&p, kind == ToolKind::Edit, &self.cwd, &self.allow_folders));
-        match decide(self.mode.get(), kind, &call.name, command, &self.allow_commands, &self.rules, outside.as_deref()) {
+        let check = || decide(self.mode.get(), kind, &call.name, command, &self.allow_commands, &self.rules.lock().unwrap(), outside.as_deref());
+        let mut verdict = check();
+        let mut _turn = None;
+        if matches!(verdict, Verdict::Ask) {
+            _turn = Some(self.asking.lock().await);
+            // The answer to somebody else may have settled this one.
+            verdict = check();
+        }
+        match verdict {
             Verdict::Allow => {}
             Verdict::Deny(why) => return Err(why),
             Verdict::Ask => match self.ask(call, summary, outside.as_deref(), tx).await {
                 Decision::AllowOnce => {}
                 Decision::AllowSession => {
+                    let mut rules = self.rules.lock().unwrap();
                     match (outside, kind) {
-                        (Some(p), ToolKind::Edit) => self.rules.edits.insert(p),
-                        (Some(p), _) => self.rules.reads.insert(p),
-                        (None, ToolKind::Shell) => self.rules.commands.insert(command_key(command.unwrap_or_default())),
-                        (None, _) => self.rules.tools.insert(call.name.clone()),
+                        (Some(p), ToolKind::Edit) => rules.edits.insert(p),
+                        (Some(p), _) => rules.reads.insert(p),
+                        (None, ToolKind::Shell) => rules.commands.insert(command_key(command.unwrap_or_default())),
+                        (None, _) => rules.tools.insert(call.name.clone()),
                     };
                 }
                 Decision::Deny(note) => {
@@ -388,15 +438,35 @@ impl Agent {
             return self.finish(call, tx, &summary, ToolOutput::err(format!("Blocked by a pre_tool hook: {reason}")));
         }
 
+        let path = touched_path(&call.name, &call.input, &self.cwd);
+        let mut taken = None;
+        if let (Some(p), Some(claims), Some(me)) = (&path, &self.claims, &self.name) {
+            match claims.take(p, me) {
+                Ok(new) => taken = new.then_some((claims, p)),
+                Err(who) => {
+                    let why = format!("{who} is changing this file right now. Leave it to them and say in your report what it needs.");
+                    return self.finish(call, tx, &summary, ToolOutput::err(why));
+                }
+            }
+        }
+
         if let Err(why) = self.permit(call, &summary, tx).await {
+            if let Some((claims, p)) = taken {
+                claims.release(p);
+            }
             return self.finish(call, tx, &summary, ToolOutput::err(why));
         }
 
-        if let Some(path) = touched_path(&call.name, &call.input, &self.cwd)
-            && let Some(cp) = self.checkpoints.last_mut()
-            && !cp.files.iter().any(|(p, _)| p == &path)
-        {
-            cp.files.push((path.clone(), std::fs::read_to_string(&path).ok()));
+        if let (Some(path), Some(cp)) = (path, self.checkpoints.last()) {
+            let mut files = cp.files.lock().unwrap();
+            if !files.iter().any(|(p, _)| p == &path) {
+                match std::fs::read(&path) {
+                    Ok(old) => files.push((path, Some(old))),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => files.push((path, None)),
+                    // Nothing is known about it, so /rewind must not touch it.
+                    Err(_) => {}
+                }
+            }
         }
 
         let _ = tx.send(AgentEvent::ToolStart { id: call.id.clone(), name: call.name.clone(), summary: summary.clone() });
@@ -432,6 +502,7 @@ impl Agent {
                 out
             }),
             "task" => self.subagent(&call.input, tx).await,
+            TEAM_TOOL if !self.team.is_empty() => self.delegate(&call.id, &call.input, tx).await,
             name if name.starts_with("mcp__") => match self.mcp.call(name, call.input.clone()).await {
                 Ok((text, is_error)) => Ok(ToolOutput {
                     summary: text.lines().next().unwrap_or("Done").chars().take(100).collect(),
@@ -543,7 +614,7 @@ impl Agent {
         }
         let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
         self.close_dangling_calls(&quiet);
-        let mut req = self.request(system_prompt(&self.cwd, self.mode.get()), self.tool_specs());
+        let mut req = self.request(self.system(), self.tool_specs());
         req.messages.push(user_text(&format!("{COMPACT_PROMPT}\nDo not call any tools.")));
         req.effort = "medium".into();
         let reply = stream_once(&self.provider, &req, &quiet, &Arc::default()).await?;
@@ -568,7 +639,7 @@ impl Agent {
     pub fn rewind(&mut self, index: usize, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<String> {
         anyhow::ensure!(index < self.checkpoints.len(), "no such checkpoint");
         for cp in self.checkpoints[index..].iter().rev() {
-            for (path, content) in &cp.files {
+            for (path, content) in cp.files.lock().unwrap().iter() {
                 match content {
                     Some(c) => std::fs::write(path, c)?,
                     None => {
@@ -591,7 +662,7 @@ impl Agent {
             .iter()
             .enumerate()
             .filter(|(_, m)| m["role"] == "user" && m["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "text")))
-            .map(|(i, m)| Checkpoint { message_index: i, prompt: prompt_of(m), files: Vec::new() })
+            .map(|(i, m)| Checkpoint { message_index: i, prompt: prompt_of(m), files: Files::default() })
             .collect();
     }
 }

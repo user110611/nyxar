@@ -7,10 +7,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use nyxar_core::context_window;
-use nyxar_core::diff::DiffKind;
+use nyxar_core::{MateState, TEAM_TOOL, context_window};
+use nyxar_core::diff::{DiffKind, DiffSummary};
 
-use crate::app::{App, Entry, Overlay, PickKind, Update, display_name};
+use crate::app::{App, Entry, Overlay, PickKind, Update, display_name, team_id};
 use crate::i18n::{msg, plural, t, tr};
 use crate::pet;
 use crate::settings::{self, Kind};
@@ -357,6 +357,12 @@ fn entry_key(app: &App, e: &Entry, is_last: bool, width: usize) -> u64 {
                 (&l.text, l.line_no).hash(&mut h);
             }
         }
+        Entry::Team { mates, .. } => {
+            for m in mates {
+                (&m.name, &m.task, &m.now, m.paused, m.calls, m.tokens).hash(&mut h);
+                (m.edits.len(), m.done, &m.report, m.done.is_none().then_some(app.tick)).hash(&mut h);
+            }
+        }
         Entry::Shell { command, output } => (command, output).hash(&mut h),
         Entry::Aside { title, body } => (title, body).hash(&mut h),
     }
@@ -441,20 +447,10 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                     out.push(Line::from(vec![Span::styled("  ⎿  ", th.faint()), edge(Join::New), Span::styled(ellipsize(&format!("{sign}{}", msg(result)), w.saturating_sub(6)), style)]));
                 }
                 if let Some(d) = diff {
-                    let limit = if app.expand { usize::MAX } else { 14 };
-                    let changed = changed_words(&d.lines);
-                    for (i, dl) in d.lines.iter().enumerate() {
-                        if i >= limit {
-                            out.push(Line::from(Span::styled(
-                                format!("       … {} · ctrl+o", more_lines(d.lines.len() - limit)),
-                                th.faint(),
-                            )));
-                            break;
-                        }
-                        out.push(diff_line(app, dl, changed.get(i).cloned().flatten(), w));
-                    }
+                    diff_lines(app, d, if app.expand { usize::MAX } else { 14 }, w, &mut out);
                 }
             }
+            Entry::Team { mates, .. } => team_lines(app, mates, w, &mut out),
             Entry::Notice(n) => {
                 out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), edge(Join::New), Span::styled(msg(n), th.dim())]));
             }
@@ -502,6 +498,93 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
         }
     }
     out
+}
+
+fn diff_lines(app: &App, d: &DiffSummary, limit: usize, w: usize, out: &mut Vec<Line<'static>>) {
+    let changed = changed_words(&d.lines);
+    out.extend(d.lines.iter().take(limit).enumerate().map(|(i, l)| diff_line(app, l, changed.get(i).cloned().flatten(), w)));
+    if d.lines.len() > limit {
+        out.push(Line::from(Span::styled(format!("       … {} · ctrl+o", more_lines(d.lines.len() - limit)), app.theme.faint())));
+    }
+}
+
+/// Everybody in a team with what they do: two rows each, and with ctrl+o
+/// their changes and reports.
+fn team_lines(app: &App, mates: &[MateState], w: usize, out: &mut Vec<Line<'static>>) {
+    let th = app.theme;
+    let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
+    let working = mates.iter().any(|m| m.done.is_none());
+    let all_failed = mates.iter().all(|m| m.done == Some(false));
+    let (dot, state) = if working { (spinner, th.bold()) } else { ("●", if all_failed { th.err() } else { th.ok() }) };
+    out.push(Line::raw(""));
+    out.push(Line::from(vec![Span::styled(format!("{dot} "), state), edge(Join::New), Span::styled(display_name(TEAM_TOOL), th.bold())]));
+    let name_w = mates.iter().map(|m| m.name.width()).max().unwrap_or(0).min(w / 2);
+    for m in mates {
+        let (mark, style) = match m.done {
+            _ if m.paused => ("⚠", th.warn()),
+            None => (spinner, th.bold()),
+            Some(true) => ("✓", th.ok()),
+            Some(false) => ("✗", th.err()),
+        };
+        let name = ellipsize(&m.name, name_w);
+        let pad = " ".repeat(name_w.saturating_sub(name.width()) + 2);
+        out.push(Line::from(vec![
+            Span::styled(format!("  {mark} "), style),
+            edge(Join::New),
+            Span::styled(name, th.bold()),
+            Span::styled(format!("{pad}{}", ellipsize(&m.task, w.saturating_sub(name_w + 6))), th.dim()),
+        ]));
+
+        let files = m.files();
+        let mut stats = Vec::new();
+        if m.calls > 0 {
+            stats.push(format!("{} {}", m.calls, plural(m.calls, ["call", "calls"], ["вызов", "вызова", "вызовов"])));
+        }
+        if m.tokens > 0 {
+            stats.push(tr("{n} tokens", "токенов: {n}").replace("{n}", &tokens(m.tokens)));
+        }
+        if m.cost > 0.0 {
+            stats.push(format!("${:.2}", m.cost));
+        }
+        let mut row = vec![Span::styled("    ⎿  ", th.faint()), edge(Join::New)];
+        let mut room = w.saturating_sub(8);
+        let mut put = |text: String, style: Style| {
+            let text = ellipsize(&text, room);
+            room = room.saturating_sub(text.width());
+            row.push(Span::styled(text, style));
+        };
+        match (&m.now, m.done) {
+            _ if m.paused => put(tr("waits for the limit to pass", "ждёт, пока пройдёт лимит").into(), th.warn()),
+            (_, Some(false)) => put(msg(m.report.lines().next().unwrap_or_default()), th.err()),
+            (Some((tool, on)), _) if on.is_empty() => put(display_name(tool), th.text()),
+            // The numbers behind it stay in sight.
+            (Some((tool, on)), _) => put(ellipsize(&format!("{}({})", display_name(tool), on.lines().next().unwrap_or_default()), w * 3 / 5), th.text()),
+            (None, None) => put(format!("{}…", t("Thinking")), th.dim()),
+            (None, Some(true)) if files.is_empty() => put(tr("report ready", "отчёт готов").into(), th.dim()),
+            (None, Some(true)) => {
+                put(format!("+{}", files.iter().map(|f| f.1).sum::<usize>()), th.ok());
+                put(format!(" −{}", files.iter().map(|f| f.2).sum::<usize>()), th.err());
+                put(format!(" · {} {}", files.len(), plural(files.len(), ["file", "files"], ["файл", "файла", "файлов"])), th.dim());
+            }
+        }
+        for s in stats {
+            put(format!(" · {s}"), th.faint());
+        }
+        if !working && !app.expand && m.done == Some(true) {
+            put(" · ctrl+o".into(), th.faint());
+        }
+        out.push(Line::from(row));
+
+        if app.expand {
+            for (path, d) in &m.edits {
+                out.push(Line::from(vec![Span::raw("       "), edge(Join::New), Span::styled(ellipsize(path, w.saturating_sub(8)), th.bold())]));
+                diff_lines(app, d, usize::MAX, w, out);
+            }
+            if m.done.is_some() && !m.report.is_empty() {
+                out.extend(markdown(m.report.trim(), &th, w, vec![Span::raw("    ")], vec![Span::raw("    ")]));
+            }
+        }
+    }
 }
 
 fn more_lines(n: usize) -> String {
@@ -626,7 +709,11 @@ fn draw_permission(f: &mut Frame, full: &mut App, area: Rect) {
     let r = Rect { x: area.x + 2, y: area.bottom().saturating_sub(h + 1), width: w, height: h };
     f.render_widget(Clear, r);
     // nyxar waits for the user here.
-    let block = panel(app, t("Permission")).border_style(th.warn());
+    let title = match &p.req.who {
+        Some(who) => format!("{} · {who}", t("Permission")),
+        None => t("Permission").to_string(),
+    };
+    let block = panel(app, &title).border_style(th.warn());
     let inner = block.inner(r);
     f.render_widget(block, r);
     let iw = inner.width as usize;
@@ -708,7 +795,7 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
             break;
         }
         let it = &p.items[idx];
-        if p.kind == PickKind::Model {
+        if matches!(p.kind, PickKind::Model | PickKind::Team) {
             let label = it.group.split('\u{0}').nth(1).unwrap_or(&it.group).to_string();
             if label != last_group {
                 if used + 2 > list_h {
@@ -720,10 +807,15 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
             }
         }
         let sel = row == p.sel;
-        let current = p.kind == PickKind::Model && it.key == app.status.model && it.group.starts_with(&app.status.provider);
+        let current = matches!(p.kind, PickKind::Model | PickKind::Team) && it.key == app.status.model && it.group.starts_with(&app.status.provider);
         let mark = if sel { "▸ " } else if current { "● " } else { "  " };
         let lw = (iw * 55 / 100).max(20);
-        let label = ellipsize(&it.label, lw.saturating_sub(4));
+        let label = match p.kind {
+            PickKind::Team if app.cfg.team.contains(&team_id(it)) => format!("✓ {}", it.label),
+            PickKind::Team => format!("  {}", it.label),
+            _ => it.label.clone(),
+        };
+        let label = ellipsize(&label, lw.saturating_sub(4));
         let pad = lw.saturating_sub(label.width() + 2);
         let ls = if sel { th.selected() } else { th.text() };
         let mut spans = vec![Span::styled(mark, th.bold()), Span::styled(format!("{label}{}", " ".repeat(pad)), ls)];
@@ -904,7 +996,7 @@ mod tests {
         let (reply, _answer) = tokio::sync::oneshot::channel();
         let far = format!("/{}/secret.txt", "far/".repeat(30));
         app.overlay = Overlay::Permission(crate::app::PermissionPrompt {
-            req: nyxar_core::PermissionRequest { tool: "read_file".into(), summary: "link/secret.txt".into(), detail: "link/secret.txt".into(), outside: Some(far.clone()), reply },
+            req: nyxar_core::PermissionRequest { who: Some("gemini-2.5-pro".into()), tool: "read_file".into(), summary: "link/secret.txt".into(), detail: "link/secret.txt".into(), outside: Some(far.clone()), reply },
             sel: 0,
             note: None,
             scroll: 0,
@@ -914,6 +1006,7 @@ mod tests {
         let screen: String = dump(&term).chars().filter(|c| !c.is_whitespace() && *c != '│' && *c != '┃').collect();
         assert!(screen.contains(&far), "{screen}");
         assert!(screen.contains("3."), "{screen}");
+        assert!(screen.contains("gemini-2.5-pro"), "{screen}");
     }
 
     #[tokio::test]
@@ -942,11 +1035,50 @@ mod tests {
         let Some(Entry::Tool { done, .. }) = app.entries.last_mut() else { panic!() };
         *done = Some((true, "ok".into()));
         same(&mut app);
+        let mut mate = MateState { name: "one".into(), task: "part".into(), ..Default::default() };
+        app.entries.push(Entry::Team { id: "2".into(), mates: vec![mate.clone()] });
+        same(&mut app);
+        mate.edits.push(("a.rs".into(), nyxar_core::diff::diff("a\n", "b\n", 1)));
+        (mate.done, mate.report) = (Some(true), "**fine**".into());
+        app.entries.pop();
+        app.entries.push(Entry::Team { id: "2".into(), mates: vec![mate] });
+        same(&mut app);
         app.expand = true;
         app.theme = Theme::light();
         same(&mut app);
         app.entries.truncate(1);
         same(&mut app);
+    }
+
+    #[tokio::test]
+    async fn a_team_fits_any_window() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { provider: "ollama".into(), providers: nyxar_config::builtin_providers(), ..Default::default() };
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        app.entries.clear();
+        let mate = |name: &str, done, report: &str| MateState { name: name.into(), task: "a part of the work".into(), calls: 12, tokens: 48_000, done, report: report.into(), ..Default::default() };
+        let mut busy = mate("gemini-2.5-pro", None, "");
+        busy.now = Some(("edit_file".into(), "src/a/very/long/path/that/does/not/fit/anywhere.rs".into()));
+        let mut done = mate("gpt-5.1", Some(true), "All **good**.");
+        done.edits.push(("src/b.rs".into(), nyxar_core::diff::diff("a\nb\n", "a\nc\nd\n", 1)));
+        let mut limited = mate("qwen", None, "");
+        limited.paused = true;
+        app.entries.push(Entry::Team { id: "1".into(), mates: vec![busy, done, limited, mate("llama", Some(false), "returned 500")] });
+        for (w, expand) in [(100, false), (100, true), (46, false), (24, true)] {
+            app.expand = expand;
+            let n = lay_out(&mut app, w);
+            let rows: Vec<String> = app.cache.slice(0, n).iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+            let text = rows.join("\n");
+            println!("{text}\n");
+            assert!(rows.iter().all(|r| r.width() <= w), "{text}");
+            if w == 100 {
+                for part in ["Update(src/a", "12 calls · 48", "+2 −1 · 1 file", "waits for the limit", "returned 500"] {
+                    assert!(text.contains(part), "{part} in {text}");
+                }
+                assert_eq!(text.contains("All good."), expand, "{text}");
+            }
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Mou
 use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets, mask_key};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
-use nyxar_core::{Agent, AgentEvent, Decision, PermissionMode, PermissionRequest, SharedMode, generate_title, is_limit};
+use nyxar_core::{Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, generate_title, is_limit};
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
     ChatRequest, ChatResponse, ModelInfo, Provider, SharedProvider, StreamEvent, anthropic_models, build_provider, user_text,
@@ -42,6 +42,8 @@ pub enum Entry {
     Assistant(String),
     Thinking(String),
     Tool { id: String, name: String, summary: String, done: Option<(bool, String)>, diff: Option<DiffSummary> },
+    /// The teammates of one round and how far they are.
+    Team { id: String, mates: Vec<MateState> },
     Notice(String),
     /// Something the user asked for is done.
     Success(String),
@@ -64,6 +66,8 @@ pub struct PickItem {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickKind {
     Model,
+    /// Who works along on /team.
+    Team,
     Resume,
     Rewind,
     History,
@@ -201,6 +205,20 @@ pub fn make_provider(cfg: &Config, id: &str) -> Result<SharedProvider> {
 fn make_fallback(cfg: &Config) -> Option<(SharedProvider, String)> {
     let provider = make_provider(cfg, cfg.fallback_provider.as_ref()?).ok()?;
     Some((provider, cfg.fallback_model.clone()?))
+}
+
+/// The models that work along with the active one, and why some of them cannot.
+pub fn make_team(cfg: &Config) -> (Vec<Mate>, Vec<String>) {
+    let (mut mates, mut problems) = (Vec::new(), Vec::new());
+    for id in &cfg.team {
+        let made = settings::split_model(cfg, id).and_then(|(p, m)| Ok((make_provider(cfg, p)?, p, m)));
+        match made {
+            Ok((_, p, m)) if p == cfg.provider && m == cfg.model => {}
+            Ok((provider, p, m)) => mates.push(Mate { provider, provider_id: p.into(), model: m.into() }),
+            Err(e) => problems.push(format!("{id}: {e}")),
+        }
+    }
+    (mates, problems)
 }
 
 pub fn key_status(id: &str, entry: &ProviderEntry) -> String {
@@ -366,6 +384,7 @@ pub fn display_name(tool: &str) -> String {
         "web_fetch" => "Fetch".into(),
         "todo_write" => "Todos".into(),
         "task" => "Task".into(),
+        TEAM_TOOL => "Team".into(),
         other => match other.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
             Some((s, n)) => format!("{s} · {n}"),
             None => other.into(),
@@ -630,7 +649,12 @@ impl App {
 
     /// What Yux acts out while nothing special happens.
     fn mood(&self) -> Mood {
-        let busy = |e: &Entry| matches!(e, Entry::Tool { done: None, .. } | Entry::Shell { output: None, .. });
+        let busy = |e: &Entry| match e {
+            Entry::Tool { done, .. } => done.is_none(),
+            Entry::Shell { output, .. } => output.is_none(),
+            Entry::Team { mates, .. } => mates.iter().any(|m| m.done.is_none()),
+            _ => false,
+        };
         if matches!(self.overlay, Overlay::Permission(_)) {
             Mood::Ask
         } else if self.wait_left().is_some() {
@@ -909,6 +933,11 @@ impl App {
             if let Entry::Tool { done: d @ None, .. } = e {
                 *d = Some((false, t("Interrupted").into()));
             }
+            if let Entry::Team { mates, .. } = e {
+                for m in mates.iter_mut().filter(|m| m.done.is_none()) {
+                    (m.done, m.now, m.report) = (Some(false), None, t("Interrupted").into());
+                }
+            }
         }
         if matches!(self.overlay, Overlay::Permission(_)) {
             self.overlay = Overlay::None;
@@ -1077,6 +1106,22 @@ impl App {
                         self.set_effort(EFFORTS[j]);
                         Overlay::Picker(p)
                     }
+                    // One may pick several, so the list stays open.
+                    KeyCode::Enter if p.kind == PickKind::Team => {
+                        if let Some(it) = p.selected() {
+                            let id = team_id(it);
+                            let mut team = self.cfg.team.clone();
+                            if team.contains(&id) {
+                                team.retain(|t| *t != id);
+                            } else {
+                                team.push(id);
+                            }
+                            if let Err(e) = self.apply_setting(settings::Id::Team, &team.join(", ")) {
+                                p.hint = e.to_string();
+                            }
+                        }
+                        Overlay::Picker(p)
+                    }
                     KeyCode::Char('d') if ctrl && p.kind == PickKind::Model => {
                         if let Some(it) = p.selected().cloned() {
                             self.apply_model(&it.group, &it.key, true);
@@ -1157,6 +1202,7 @@ impl App {
     async fn pick(&mut self, kind: PickKind, it: PickItem) {
         match kind {
             PickKind::Model => self.apply_model(&it.group, &it.key, false),
+            PickKind::Team => {}
             PickKind::Resume => self.resume(&it.key).await,
             PickKind::History => self.input.set(&it.key),
             PickKind::Provider => {
@@ -1392,7 +1438,8 @@ impl App {
                     }
                 }
                 Kind::Text => m.edit = Some(id.get(&self.cfg)),
-                Kind::Open if id == settings::Id::Model => return self.open_models(),
+                Kind::Open if id == settings::Id::Model => return self.open_models(PickKind::Model),
+                Kind::Open if id == settings::Id::Team => return self.open_models(PickKind::Team),
                 Kind::Open if id == settings::Id::File => {
                     if let Err(e) = self.open_config() {
                         m.error = Some(e.to_string());
@@ -1438,13 +1485,14 @@ impl App {
 
     // ----- models --------------------------------------------------------
 
-    fn open_models(&mut self) {
-        let mut picker = Picker::new(
-            PickKind::Model,
-            t("Select model"),
-            Vec::new(),
-            "↑↓ select · ←→ effort · enter apply · ctrl+d set as default · esc close",
-        );
+    /// Lists the models of every connected provider, to switch to one or to
+    /// put a team together.
+    fn open_models(&mut self, kind: PickKind) {
+        let (title, hint) = match kind {
+            PickKind::Team => (t("Who works along"), "↑↓ select · enter add or remove · type to search · esc close"),
+            _ => (t("Select model"), "↑↓ select · ←→ effort · enter apply · ctrl+d set as default · esc close"),
+        };
+        let mut picker = Picker::new(kind, title, Vec::new(), hint);
         let providers: Vec<(String, ProviderEntry)> = self
             .cfg
             .providers
@@ -1455,6 +1503,17 @@ impl App {
         for (id, entry) in providers {
             if entry.kind == ProviderKind::Anthropic {
                 picker.items.extend(anthropic_models(&id).into_iter().map(|m| self.model_item(&m, &entry)));
+            }
+            if kind == PickKind::Team {
+                // Those already in the team show up even if the provider does not list them.
+                for m in self.cfg.team.iter().filter_map(|t| t.strip_prefix(&id)?.strip_prefix('/')) {
+                    if !picker.items.iter().any(|i| i.key == m && team_id(i).starts_with(&format!("{id}/"))) {
+                        let info = ModelInfo { id: m.into(), provider: id.clone(), note: String::new(), context: String::new(), tier: String::new() };
+                        picker.items.push(self.model_item(&info, &entry));
+                    }
+                }
+            }
+            if entry.kind == ProviderKind::Anthropic {
                 continue;
             }
             picker.loading += 1;
@@ -1674,7 +1733,7 @@ impl App {
             .enumerate()
             .rev()
             .map(|(i, c)| {
-                let files = c.files.len();
+                let files = c.files.lock().unwrap().len();
                 PickItem {
                     key: i.to_string(),
                     label: c.prompt.replace('\n', " "),
@@ -1956,9 +2015,16 @@ impl App {
         });
     }
 
-    /// Starts a turn with a prompt, which may hold attachments.
+    /// Starts a turn with a prompt, which may hold attachments. With `/team`
+    /// in front other models work along.
     pub fn start_turn(&mut self, raw: String) {
         self.pet.calm();
+        let mut mates = Vec::new();
+        if commands::team_task(&raw).is_some() {
+            let (team, problems) = make_team(&self.cfg);
+            problems.into_iter().for_each(|p| self.warn(p));
+            mates = team;
+        }
         let chips = &self.input.chips;
         let (mut message, problems) = attach::message(&self.cwd, &raw, chips);
         let text = chips.labels(&raw);
@@ -1976,7 +2042,7 @@ impl App {
         }
         self.spawn_turn(move |agent, tx| {
             Box::pin(async move {
-                agent.run(message, tx).await;
+                agent.run_with_team(message, mates, tx).await;
             })
         });
     }
@@ -2016,6 +2082,7 @@ impl App {
             a.hooks = hooks;
             a.temperature = temperature;
             a.fallback = fallback;
+            a.dismiss_team();
             f(&mut a, atx).await;
         }));
     }
@@ -2028,16 +2095,21 @@ impl App {
             UiMsg::Models { provider, result } => {
                 let entry = self.cfg.provider_entry(&provider).cloned();
                 let current = (self.status.provider.clone(), self.status.model.clone());
-                let items: Vec<PickItem> = match (&result, &entry) {
+                let mut items: Vec<PickItem> = match (&result, &entry) {
                     (Ok(models), Some(entry)) => models.iter().map(|m| self.model_item(m, entry)).collect(),
                     _ => Vec::new(),
                 };
                 if let Overlay::Picker(p) = &mut self.overlay
-                    && p.kind == PickKind::Model
+                    && matches!(p.kind, PickKind::Model | PickKind::Team)
                 {
                     p.loading = p.loading.saturating_sub(1);
                     match (result, entry) {
                         (Ok(_), Some(_)) => {
+                            // The ones shown before the list came stay with their provider.
+                            let of_it = |i: &PickItem| i.group.split('\u{0}').next() == Some(&provider);
+                            let early: Vec<PickItem> = p.items.iter().filter(|i| of_it(i)).cloned().collect();
+                            p.items.retain(|i| !of_it(i));
+                            items.extend(early.into_iter().filter(|e| !models_hold(&items, e)).collect::<Vec<_>>());
                             p.items.extend(items);
                             if let Some(i) = p.visible().iter().position(|&i| p.items[i].key == current.1 && p.items[i].group.starts_with(&current.0)) {
                                 p.sel = i;
@@ -2133,6 +2205,14 @@ impl App {
                 self.streaming_tool = None;
                 self.entries.push(Entry::Tool { id, name, summary, done: None, diff: None });
             }
+            AgentEvent::Team { id, mates } => {
+                // Takes the place of the call that started them.
+                let of_call = |e: &Entry| matches!(e, Entry::Tool { id: i, done: None, .. } | Entry::Team { id: i, .. } if *i == id);
+                match self.entries.iter().rposition(of_call) {
+                    Some(i) => self.entries[i] = Entry::Team { id, mates },
+                    None => self.entries.push(Entry::Team { id, mates }),
+                }
+            }
             AgentEvent::ToolEnd { id, name, ok, summary, diff } => {
                 self.thinking = true;
                 let found = self.entries.iter_mut().rev().find_map(|e| match e {
@@ -2141,6 +2221,7 @@ impl App {
                         *d = diff.clone();
                         Some(())
                     }
+                    Entry::Team { id: eid, .. } if *eid == id => Some(()),
                     _ => None,
                 });
                 if found.is_none() {
@@ -2272,7 +2353,7 @@ impl App {
             }
             "model" | "models" => {
                 if args.is_empty() {
-                    self.open_models();
+                    self.open_models(PickKind::Model);
                 } else {
                     let p = self.status.provider.clone();
                     self.apply_model(&p, args, false);
@@ -2365,6 +2446,25 @@ impl App {
                 });
             }
             "compare" => self.compare(args),
+            "team" if args.is_empty() => self.open_models(PickKind::Team),
+            "team" => {
+                let prompt = format!("/team {raw_args}");
+                let (mates, problems) = make_team(&self.cfg);
+                if mates.is_empty() {
+                    problems.into_iter().for_each(|p| self.warn(p));
+                    self.notice(tr(
+                        "Pick the models that work along, then send the task again.",
+                        "Выберите модели, которые будут помогать, и отправьте задачу ещё раз.",
+                    ));
+                    self.open_models(PickKind::Team);
+                    // Keep what was typed.
+                    self.input.set(&prompt);
+                } else if busy {
+                    self.queue.push_back(prompt);
+                } else {
+                    self.start_turn(prompt);
+                }
+            }
             "cost" => {
                 let s = &self.status;
                 self.notice(format!(
@@ -2436,13 +2536,14 @@ impl App {
                 }
                 if let Ok(a) = self.agent.try_lock() {
                     body.push_str("\nAllowed this session:\n");
-                    for t in &a.rules.tools {
+                    let rules = a.rules.lock().unwrap();
+                    for t in &rules.tools {
                         body.push_str(&format!("  tool {t}\n"));
                     }
-                    for c in &a.rules.commands {
+                    for c in &rules.commands {
                         body.push_str(&format!("  command {c}\n"));
                     }
-                    for (what, set) in [("read", &a.rules.reads), ("edit", &a.rules.edits)] {
+                    for (what, set) in [("read", &rules.reads), ("edit", &rules.edits)] {
                         for p in set {
                             body.push_str(&format!("  {what} {}\n", p.display()));
                         }
@@ -2602,6 +2703,15 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("drag", "select text and copy it; two clicks: a word, three: a paragraph", "выделить и скопировать текст; два клика: слово, три: абзац"),
     ("f1 / f2", "help / settings", "справка / настройки"),
 ];
+
+/// A model of the list as the config names it: `provider/model`.
+pub fn team_id(it: &PickItem) -> String {
+    format!("{}/{}", it.group.split('\u{0}').next().unwrap_or_default(), it.key)
+}
+
+fn models_hold(items: &[PickItem], it: &PickItem) -> bool {
+    items.iter().any(|i| i.key == it.key)
+}
 
 fn ago(t: chrono::DateTime<chrono::Utc>) -> String {
     let secs = (chrono::Utc::now() - t).num_seconds().max(0);
@@ -2871,6 +2981,70 @@ mod tests {
         app.set_mode(PermissionMode::Plan);
         let args = app.restart_args();
         assert_eq!(args, ["--permission-mode=plan", "--provider=ollama", "--model=some model", "--effort=high", "--resume=abc"]);
+    }
+
+    #[tokio::test]
+    async fn a_team_is_picked_and_then_called() {
+        let mut app = test_app();
+        app.input.set("/team fix it");
+        app.submit().await;
+        // Nobody is in the team yet: the list opens and the task is kept.
+        assert!(!app.is_running());
+        assert_eq!(app.input.text(), "/team fix it");
+        let Overlay::Picker(p) = &app.overlay else { panic!("no list") };
+        assert!(p.kind == PickKind::Team && p.items.len() > 2);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert_eq!(app.cfg.team.len(), 2);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert_eq!(app.cfg.team, ["anthropic/claude-opus-5-5"]);
+
+        // A model that the provider does not list stays with its provider.
+        app.cfg.team.push("ollama/mine".into());
+        app.open_models(PickKind::Team);
+        let models = vec![ModelInfo { id: "llama".into(), provider: "ollama".into(), note: String::new(), context: String::new(), tier: String::new() }];
+        app.on_msg(UiMsg::Models { provider: "ollama".into(), result: Ok(models) });
+        let Overlay::Picker(p) = &app.overlay else { panic!("no list") };
+        let ollama: Vec<&str> = p.items.iter().filter(|i| i.group.starts_with("ollama")).map(|i| i.key.as_str()).collect();
+        assert_eq!(ollama, ["llama", "mine"]);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+
+        // The active model leads, so it is not its own teammate.
+        app.cfg.provider = "ollama".into();
+        app.cfg.model = "mine".into();
+        app.cfg.team.push("openrouter".into());
+        let (mates, problems) = make_team(&app.cfg);
+        assert_eq!(mates.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["claude-opus-5-5"]);
+        assert_eq!(problems.len(), 1);
+
+        app.submit().await;
+        assert!(app.is_running());
+        assert!(app.entries.iter().any(|e| matches!(e, Entry::User { text, .. } if text == "/team fix it")));
+        app.input.set("/team and then this");
+        app.submit().await;
+        assert_eq!(app.queue, ["/team and then this"]);
+        app.interrupt();
+        assert_eq!(app.input.text(), "/team and then this");
+    }
+
+    #[tokio::test]
+    async fn the_team_takes_the_place_of_its_call() {
+        let mut app = test_app();
+        let mate = |done| MateState { name: "one".into(), done, ..Default::default() };
+        let events = [
+            AgentEvent::ToolStart { id: "t".into(), name: TEAM_TOOL.into(), summary: "one".into() },
+            AgentEvent::Team { id: "t".into(), mates: vec![mate(None)] },
+            AgentEvent::Team { id: "t".into(), mates: vec![mate(Some(true))] },
+            AgentEvent::ToolEnd { id: "t".into(), name: TEAM_TOOL.into(), ok: true, summary: "1/1 done".into(), diff: None },
+            // Another provider may count its calls from the same number.
+            AgentEvent::Team { id: "u".into(), mates: vec![mate(None)] },
+        ];
+        events.into_iter().for_each(|e| app.on_agent(e));
+        app.interrupt();
+        let teams: Vec<Option<bool>> = app.entries.iter().filter_map(|e| if let Entry::Team { mates, .. } = e { Some(mates[0].done) } else { None }).collect();
+        assert_eq!(teams, [Some(true), Some(false)]);
+        assert!(!app.entries.iter().any(|e| matches!(e, Entry::Tool { .. })));
     }
 
     #[test]

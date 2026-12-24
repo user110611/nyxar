@@ -55,6 +55,7 @@ export default {
       plan: ['Trzyma się planu', 'Widać, który krok trwa i ile zostało.'],
     },
     more: [
+      ['Tworzy zespół', 'Z /team kilka modeli robi jedno zadanie naraz: główny dzieli pracę i sprawdza wynik.'],
       ['Chroni klucze', 'Leżą w magazynie systemu: Credential Manager, Keychain albo Secret Service. Nie w pliku tekstowym.'],
       ['Liczy pieniądze', 'Koszt i kontekst są zawsze na dole ekranu. Można ustawić limit w dolarach.'],
       ['Kopiuje myszą', 'Zaznacz tekst na czacie i już jest w schowku, bez ramek i numerów wierszy.'],

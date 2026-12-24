@@ -319,7 +319,7 @@ fn done_text() -> &'static str {
 fn permission(command: &str, why: &str) -> Overlay {
     let (reply, _r) = tokio::sync::oneshot::channel();
     Overlay::Permission(PermissionPrompt {
-        req: PermissionRequest { tool: "bash".into(), summary: command.into(), detail: format!("{command}\n\n{why}"), outside: None, reply },
+        req: PermissionRequest { who: None, tool: "bash".into(), summary: command.into(), detail: format!("{command}\n\n{why}"), outside: None, reply },
         sel: 0,
         note: None,
         scroll: 0,
@@ -704,7 +704,7 @@ async fn rewind(film: &mut Film) {
                 .map(|&i| Checkpoint {
                     message_index: i,
                     prompt: messages[i]["content"][0]["text"].as_str().unwrap().into(),
-                    files: vec![(PathBuf::from("a"), None); 3 - i / 4],
+                    files: std::sync::Arc::new(vec![(PathBuf::from("a"), None); 3 - i / 4].into()),
                 })
                 .collect();
             agent.messages = messages;
@@ -721,7 +721,7 @@ async fn rewind(film: &mut Film) {
             if key == "enter" {
                 // Nothing on this disk is to be restored.
                 for c in &mut app.agent.try_lock().unwrap().checkpoints {
-                    c.files.clear();
+                    c.files.lock().unwrap().clear();
                 }
             }
             press(app, key).await;

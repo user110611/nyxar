@@ -25,6 +25,7 @@ pub enum Id {
     Window,
     Temperature,
     Fallback,
+    Team,
     Keys,
     Mode,
     Allow,
@@ -45,7 +46,7 @@ pub enum Kind {
 /// The menu: sections in order, with their settings.
 pub const SECTIONS: [&[Id]; 4] = [
     &[Id::Language, Id::Theme, Id::Palette, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates],
-    &[Id::Model, Id::Answer, Id::Window, Id::Effort, Id::Temperature, Id::Fallback, Id::SmallModel, Id::Keys],
+    &[Id::Model, Id::Answer, Id::Window, Id::Effort, Id::Temperature, Id::Fallback, Id::Team, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
     &[Id::File],
 ];
@@ -88,6 +89,17 @@ fn set_for_model(map: &mut std::collections::BTreeMap<String, u64>, model: &str,
     Ok(())
 }
 
+/// Takes `provider/model` apart. The model may hold slashes of its own.
+pub fn split_model<'a>(c: &Config, value: &'a str) -> Result<(&'a str, &'a str)> {
+    match value.split_once('/') {
+        Some((p, m)) if c.providers.contains_key(p) && !m.is_empty() => Ok((p, m)),
+        _ => {
+            let known = c.providers.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+            bail!("{}: {known}", tr("Enter provider/model. Providers", "Введите провайдер/модель. Провайдеры"))
+        }
+    }
+}
+
 impl Id {
     /// Whether the value belongs to the active model.
     pub fn is_per_model(self) -> bool {
@@ -104,7 +116,7 @@ impl Id {
             Self::Effort => Kind::Choice(&EFFORTS),
             Self::Mode => Kind::Choice(&["ask", "accept_edits", "bypass", "plan"]),
             Self::SmallModel | Self::Allow | Self::Budget | Self::Answer | Self::Window | Self::Temperature | Self::Fallback => Kind::Text,
-            Self::Model | Self::Keys | Self::File => Kind::Open,
+            Self::Model | Self::Team | Self::Keys | Self::File => Kind::Open,
         }
     }
 
@@ -125,6 +137,7 @@ impl Id {
             Self::Window => tr("Context window", "Размер контекста"),
             Self::Temperature => tr("Temperature", "Температура"),
             Self::Fallback => tr("Spare model", "Запасная модель"),
+            Self::Team => tr("Team", "Команда"),
             Self::File => tr("Config file", "Файл настроек"),
             Self::Keys => tr("Providers and keys", "Провайдеры и ключи"),
             Self::Mode => tr("Permission mode", "Режим прав"),
@@ -180,6 +193,10 @@ impl Id {
                 "Takes over when the main one fails. Provider and model: openrouter/anthropic/claude-sonnet-5-5",
                 "Отвечает, если основная не смогла. Провайдер и модель: openrouter/anthropic/claude-sonnet-5-5",
             ),
+            Self::Team => tr(
+                "Models that work along when a prompt starts with /team. The active model leads and shares out the work.",
+                "Модели, которые помогают, если запрос начинается с /team. Главная модель делит между ними работу.",
+            ),
             Self::File => tr(
                 "Opens it in an editor: providers, hooks, MCP servers, profiles. Applies once saved; MCP after a restart.",
                 "Откроется в редакторе: провайдеры, хуки, MCP-серверы, профили. Применится при сохранении, MCP после перезапуска.",
@@ -222,6 +239,7 @@ impl Id {
                 (Some(p), Some(m)) => format!("{p}/{m}"),
                 _ => String::new(),
             },
+            Self::Team => c.team.join(", "),
             Self::File => String::new(),
         }
     }
@@ -261,14 +279,20 @@ impl Id {
                 };
             }
             Self::Fallback => {
-                (c.fallback_provider, c.fallback_model) = match value.split_once('/') {
-                    _ if value.is_empty() => (None, None),
-                    Some((p, m)) if c.providers.contains_key(p) && !m.is_empty() => (Some(p.into()), Some(m.into())),
-                    _ => {
-                        let known = c.providers.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
-                        bail!("{}: {known}", tr("Enter provider/model. Providers", "Введите провайдер/модель. Провайдеры"))
-                    }
+                (c.fallback_provider, c.fallback_model) = match value {
+                    "" => (None, None),
+                    v => split_model(c, v).map(|(p, m)| (Some(p.into()), Some(m.into())))?,
                 };
+            }
+            Self::Team => {
+                let mut team: Vec<String> = Vec::new();
+                for v in value.split(',').map(str::trim).filter(|v| !v.is_empty()) {
+                    split_model(c, v)?;
+                    if !team.iter().any(|t| t == v) {
+                        team.push(v.into());
+                    }
+                }
+                c.team = team;
             }
             // Chosen in their own menus.
             Self::Model | Self::Keys | Self::File => {}
@@ -302,6 +326,8 @@ impl Id {
             (Self::Answer, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::answer_tokens(&c.model, nyxar_core::MAX_ANSWER)),
             (Self::Window, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::context_window(&c.model)),
             (Self::Temperature, "") => tr("the model's own", "как у модели").into(),
+            (Self::Team, "") => tr("nobody yet", "пока никого").into(),
+            (Self::Team, _) => c.team.iter().map(|m| m.rsplit('/').next().unwrap_or(m)).collect::<Vec<_>>().join(", "),
             (Self::Fallback, "") => tr("none", "нет").into(),
             (Self::File, _) => "config.toml".into(),
             (Self::SmallModel, "") => tr("main model", "основная").into(),
@@ -395,5 +421,22 @@ mod tests {
         }
         Id::Fallback.set(&mut c, "").unwrap();
         assert_eq!(c.fallback_provider, None);
+    }
+
+    #[test]
+    fn a_team_is_a_list_of_models() {
+        let mut c = Config { providers: nyxar_config::builtin_providers(), ..Default::default() };
+        Id::Team.set(&mut c, "openrouter/google/gemini-2.5-pro, openai/gpt-5.1,openai/gpt-5.1,").unwrap();
+        assert_eq!(c.team, ["openrouter/google/gemini-2.5-pro", "openai/gpt-5.1"]);
+        assert_eq!(Id::Team.show(&c), "gemini-2.5-pro, gpt-5.1");
+        assert!(Id::Team.set(&mut c, "openai/gpt-5.1, nobody/x").is_err());
+        assert_eq!(c.team.len(), 2);
+        let path = std::env::temp_dir().join(format!("nyxar-team-{}.toml", std::process::id()));
+        c.save_to(&path).unwrap();
+        let back = Config::load_from(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(back.team, c.team);
+        Id::Team.set(&mut c, "").unwrap();
+        assert!(c.team.is_empty());
     }
 }

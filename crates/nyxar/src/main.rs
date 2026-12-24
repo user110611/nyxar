@@ -35,7 +35,7 @@ use nyxar_store::Store;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use app::{App, UiMsg, make_provider};
+use app::{App, UiMsg, make_provider, make_team};
 
 #[derive(Parser)]
 #[command(name = "nyxar", version, about = "Agentic coding CLI for any LLM")]
@@ -46,6 +46,9 @@ struct Cli {
     /// With -p: print events as JSON lines.
     #[arg(long)]
     json: bool,
+    /// With -p: the models from `team` in the config work along.
+    #[arg(long, requires = "print")]
+    team: bool,
     /// Continue the latest session in this folder.
     #[arg(short = 'c', long = "continue")]
     cont: bool,
@@ -158,6 +161,8 @@ async fn run(cli: Cli) -> Result<Option<Vec<String>>> {
     let store = open_store()?;
 
     if let Some(prompt) = cli.print {
+        // Git Bash would turn a /team in the prompt into a path.
+        let prompt = if cli.team && commands::team_task(&prompt).is_none() { format!("/team {prompt}") } else { prompt };
         return headless(cfg, store, cwd, prompt, cli.json, cli.cont).await.map(|()| None);
     }
 
@@ -304,16 +309,25 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
         None => store.create_session(&cwd.display().to_string(), &nyxar_core::prompt::git_branch(&cwd).unwrap_or_default(), &cfg.provider, &cfg.model)?,
     };
 
+    let mut mates = Vec::new();
+    if commands::team_task(&prompt).is_some() {
+        let (team, problems) = make_team(&cfg);
+        problems.iter().for_each(|p| eprintln!("{p}"));
+        anyhow::ensure!(!team.is_empty(), "nobody is in the team: pick models with /team in nyxar, or set team = [\"provider/model\"] in the config");
+        mates = team;
+    }
+
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
     let message = nyxar_providers::user_text(&prompt);
     let run = tokio::spawn(async move {
-        agent.run(message, tx).await;
+        agent.run_with_team(message, mates, tx).await;
         agent
     });
 
     let mut final_text = String::new();
     let mut stdout = std::io::stdout();
     let mut code = 0;
+    let mut finished = std::collections::HashSet::new();
     while let Some(ev) = rx.recv().await {
         match ev {
             AgentEvent::Text(t) => {
@@ -343,6 +357,17 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
             AgentEvent::ToolEnd { name, ok, summary, .. } => {
                 if json_out {
                     println!("{}", json!({"type": "tool_end", "tool": name, "ok": ok, "summary": summary}));
+                }
+            }
+            AgentEvent::Team { id, mates } => {
+                for m in mates {
+                    let Some(ok) = m.done.filter(|_| finished.insert((id.clone(), m.name.clone()))) else { continue };
+                    if json_out {
+                        let files: Vec<&str> = m.files().into_iter().map(|f| f.0).collect();
+                        println!("{}", json!({"type": "teammate", "name": m.name, "task": m.task, "ok": ok, "files": files, "report": m.report, "tokens": m.tokens, "cost_usd": m.cost}));
+                    } else {
+                        eprintln!("  {} {}: {}", if ok { "✓" } else { "✗" }, m.name, if ok { &m.task } else { &m.report });
+                    }
                 }
             }
             AgentEvent::Message(m) => {

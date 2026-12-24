@@ -4,8 +4,10 @@ pub mod agent;
 pub mod diff;
 pub mod permissions;
 pub mod prompt;
+pub mod team;
 pub mod tools;
 
 pub use agent::{MAX_ANSWER, Agent, AgentEvent, Checkpoint, PermissionRequest, cost_usd, generate_title};
 pub use nyxar_providers::{answer_tokens, context_window, for_model, is_limit, set_limits};
 pub use permissions::{Decision, PermissionMode, SharedMode};
+pub use team::{Mate, MateState, TEAM_TOOL};

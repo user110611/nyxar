@@ -56,6 +56,7 @@ export default {
       plan: ['Keeps a plan', 'You see which step is running and how many are left.'],
     },
     more: [
+      ['Builds a team', 'With /team several models do one task at the same time: the lead splits the work and checks the result.'],
       ['Keeps keys safe', 'They live in the system store: Credential Manager, Keychain or Secret Service. Not in a text file.'],
       ['Counts the money', 'Cost and context are always at the bottom of the screen. You can set a limit in dollars.'],
       ['Copies with the mouse', 'Select text in the chat and it is on the clipboard, without borders or line numbers.'],

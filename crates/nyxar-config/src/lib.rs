@@ -97,6 +97,8 @@ pub struct Config {
     pub fallback_model: Option<String>,
     /// Cheaper model for titles and summaries.
     pub small_model: Option<String>,
+    /// Models that work along on `/team`, each as `provider/model`.
+    pub team: Vec<String>,
     /// Ring the terminal bell when a turn ends or needs approval.
     pub notify: bool,
     /// Let the mouse wheel scroll the chat. The terminal then selects text
@@ -136,6 +138,7 @@ impl Default for Config {
             fallback_provider: None,
             fallback_model: None,
             small_model: None,
+            team: Vec::new(),
             notify: true,
             mouse: true,
             paste_lines: 5,

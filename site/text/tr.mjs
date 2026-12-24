@@ -55,6 +55,7 @@ export default {
       plan: ['Plana uyar', 'Hangi adımın sürdüğünü ve kaç adım kaldığını görürsün.'],
     },
     more: [
+      ['Ekip kurar', '/team ile birkaç model aynı görevi aynı anda yapar: ana model işi böler ve sonucu denetler.'],
       ['Anahtarları korur', 'Sistemin kasasında dururlar: Credential Manager, Keychain veya Secret Service. Metin dosyasında değil.'],
       ['Parayı sayar', 'Maliyet ve bağlam her zaman ekranın altında. Dolar olarak bir sınır koyabilirsin.'],
       ['Fareyle kopyalar', 'Sohbette metni seç, panoya gelsin; çerçeve ve satır numarası olmadan.'],

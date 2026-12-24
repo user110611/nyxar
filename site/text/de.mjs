@@ -55,6 +55,7 @@ export default {
       plan: ['Hält sich an den Plan', 'Du siehst, welcher Schritt läuft und wie viele noch fehlen.'],
     },
     more: [
+      ['Stellt ein Team auf', 'Mit /team erledigen mehrere Modelle gleichzeitig eine Aufgabe: Das führende Modell teilt die Arbeit auf und prüft das Ergebnis.'],
       ['Schützt Schlüssel', 'Sie liegen im Speicher des Systems: Credential Manager, Keychain oder Secret Service. Nicht in einer Textdatei.'],
       ['Zählt das Geld', 'Kosten und Kontext stehen immer unten am Bildschirm. Du kannst ein Limit in Dollar setzen.'],
       ['Kopiert mit der Maus', 'Markiere Text im Chat, und er ist in der Zwischenablage, ohne Rahmen und Zeilennummern.'],

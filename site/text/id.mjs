@@ -55,6 +55,7 @@ export default {
       plan: ['Mengikuti rencana', 'Terlihat langkah mana yang berjalan dan berapa yang tersisa.'],
     },
     more: [
+      ['Membentuk tim', 'Dengan /team beberapa model mengerjakan satu tugas bersamaan: model utama membagi pekerjaan dan memeriksa hasilnya.'],
       ['Menjaga kunci', 'Kunci disimpan di sistem: Credential Manager, Keychain, atau Secret Service. Bukan di file teks.'],
       ['Menghitung biaya', 'Biaya dan konteks selalu ada di bagian bawah layar. Anda bisa memasang batas dalam dolar.'],
       ['Menyalin dengan mouse', 'Pilih teks di chat dan teks itu sudah di papan klip, tanpa bingkai dan nomor baris.'],

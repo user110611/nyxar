@@ -30,6 +30,7 @@ nyxar читает и правит файлы, запускает команды
 
 - **Юкс.** Летучая мышь сидит рядом с полем ввода и показывает, чем занят nyxar: думает, работает, ждет разрешения, радуется или устала от лимитов. По файлам он бегает глазами, правки печатает крыльями, после долгой работы танцует, а от скуки ловит светлячка. Если долго не печатать, засыпает вниз головой. На Новый год надевает колпак. Погладить можно мышью или через `/yux`, отключить в `f2`.
 - **Любая модель.** Claude (официальный SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, локальные Ollama и LM Studio, свой адрес. Модель и провайдер меняются на лету через `/model`.
+- **Несколько моделей на одну задачу.** `/team добавь экспорт в CSV с тестами`: главная модель делит работу, остальные делают свои части одновременно, а она проверяет результат и собирает все вместе. Кто помогает, выбирается в `/team` без задачи, модели могут быть от разных провайдеров. Видно, чем занят каждый и сколько это стоит. Один файл двое сразу не правят, `/rewind` откатывает работу всей команды.
 - **Ключи в системном хранилище.** `/login` кладет ключ в Windows Credential Manager, macOS Keychain или Secret Service, а не в файл.
 - **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Команда перед запуском видна целиком, длинную листают `pgup` и `pgdn`. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого. О каждом файле вне папки проекта nyxar спрашивает отдельно, даже если его нужно только прочитать.
 - **История и откат.** Сессии хранятся локально в SQLite. Есть `/resume` с поиском, форк, `nyxar -c`. `/rewind` откатывает и файлы, и разговор к любому запросу.
@@ -44,6 +45,10 @@ nyxar читает и правит файлы, запускает команды
 - **Удобный ввод.** `@файл` с автодополнением, `!команда` в shell, многострочный ввод с отменой правок, история через `ctrl+r`, очередь сообщений. Сочетания клавиш работают и в русской раскладке.
 - **Расширяемость.** MCP-серверы, свои slash-команды из Markdown, хуки, профили, резервный провайдер.
 - **Для скриптов и CI.** `nyxar -p "..." --json`.
+
+<p align="center">
+  <img src="assets/screenshot-team.svg" alt="Команда: несколько моделей работают над одной задачей" width="820">
+</p>
 
 <p align="center">
   <img src="assets/screenshot-models.svg" alt="Выбор модели" width="49%">
@@ -87,6 +92,7 @@ nyxar                                   # интерактивный режим;
 nyxar -c                                # продолжить последнюю сессию в этой папке
 nyxar -p "объясни src/main.rs"          # один запрос без интерфейса
 nyxar -p "найди TODO" --json            # события в JSON для скриптов и CI
+nyxar -p "добавь тесты" --team          # задачу делают все модели из team
 nyxar doctor                            # проверить ключи, сеть и MCP
 nyxar update                            # обновиться до последней версии
 ```
@@ -120,7 +126,7 @@ nyxar update                            # обновиться до послед
 
 ## Команды
 
-`/login` `/model` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/yux` `/clear` `/quit`
 
 Свои команды пишутся как Markdown-файлы в `.nyxar/commands/имя.md` (в проекте) или в папке конфига `commands/`. `$ARGUMENTS` заменяется текстом после команды.
 
@@ -142,6 +148,7 @@ allow_folders = ["../shared"]   # папки вне проекта, о кото�
 fallback_provider = "openrouter"
 fallback_model = "anthropic/claude-sonnet-5-5"
 small_model = "claude-haiku-5-5"   # для названий сессий
+team = ["openai/gpt-5.1", "openrouter/google/gemini-2.5-pro"]   # кто помогает по /team
 mouse = true                   # прокрутка колесом и выделение текста
 paste_lines = 5                # вставки длиннее сворачиваются; 0 — никогда
 check_updates = true           # узнавать о новых версиях
@@ -166,6 +173,8 @@ env = { GITHUB_TOKEN = "..." }
 post_tool = ["cargo fmt"]
 ```
 
+В команде каждая модель тратит свои токены, поэтому задача с `/team` стоит дороже обычной. `budget_usd` считает расходы всех вместе. Права у команды общие: режим тот же, а в вопросе видно, какая модель спрашивает.
+
 О новых версиях nyxar узнает у GitHub при запуске и потом раз в час. В запросе нет ничего, кроме версии самого nyxar, и без команды `/update` ничего не ставится. Проверка отключается в `f2`.
 
 Команда из `allow_commands` проходит без вопроса, только если она одна: с `&`, `|`, `;`, скобками, перенаправлением или переносом строки nyxar все равно спросит. Песочницы нет: разрешенная команда работает с вашими правами и видит те же файлы, что и вы. В режиме bypass (auto-accept) вопросов нет совсем.
@@ -179,6 +188,7 @@ post_tool = ["cargo fmt"]
 [Nyxar CLI](https://user110611.github.io/nyxar/en/) is an agentic coding CLI for any LLM, written in Rust. It reads and edits files, runs commands and searches your project. It asks before every risky step.
 
 - Works with Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible endpoint. Switch models live with `/model`.
+- Several models on one task: with `/team add a CSV export with tests` the active model splits the work, the others do their parts at the same time, and it checks the result. `/team` alone picks who helps, from any provider.
 - API keys live in the system keychain.
 - Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain. Files outside the project folder always need your approval, even to be read. There is no sandbox: an approved command runs with your own rights.
 - Local SQLite sessions with search, fork and `nyxar -c`. `/rewind` restores both files and conversation.

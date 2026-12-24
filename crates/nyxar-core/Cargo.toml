@@ -9,11 +9,12 @@ repository.workspace = true
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 chrono = "0.4.46"
+futures = "0.3.34"
 globset = "0.4.22"
 ignore = "0.4.35"
-nyxar-config = { version = "0.4.3", path = "../nyxar-config" }
-nyxar-mcp = { version = "0.4.3", path = "../nyxar-mcp" }
-nyxar-providers = { version = "0.4.3", path = "../nyxar-providers" }
+nyxar-config = { version = "0.5.0", path = "../nyxar-config" }
+nyxar-mcp = { version = "0.5.0", path = "../nyxar-mcp" }
+nyxar-providers = { version = "0.5.0", path = "../nyxar-providers" }
 regex = "1.13.2"
 reqwest = "0.13.5"
 serde = { version = "1.0.230", features = ["derive"] }

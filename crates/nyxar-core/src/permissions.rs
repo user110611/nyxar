@@ -168,7 +168,7 @@ fn is_remote(path: &Path) -> bool {
 
 /// Where a path leads once links and `..` are followed, also when its end
 /// does not exist yet. None for a link that leads nowhere.
-fn real(path: &Path) -> Option<PathBuf> {
+pub(crate) fn real(path: &Path) -> Option<PathBuf> {
     let mut at = PathBuf::new();
     for c in path.components() {
         match c {

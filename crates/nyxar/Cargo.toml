@@ -20,11 +20,11 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 futures = "0.3.34"
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-nyxar-config = { version = "0.4.3", path = "../nyxar-config" }
-nyxar-core = { version = "0.4.3", path = "../nyxar-core" }
-nyxar-mcp = { version = "0.4.3", path = "../nyxar-mcp" }
-nyxar-providers = { version = "0.4.3", path = "../nyxar-providers" }
-nyxar-store = { version = "0.4.3", path = "../nyxar-store" }
+nyxar-config = { version = "0.5.0", path = "../nyxar-config" }
+nyxar-core = { version = "0.5.0", path = "../nyxar-core" }
+nyxar-mcp = { version = "0.5.0", path = "../nyxar-mcp" }
+nyxar-providers = { version = "0.5.0", path = "../nyxar-providers" }
+nyxar-store = { version = "0.5.0", path = "../nyxar-store" }
 ratatui = "0.30.2"
 reqwest = "0.13.5"
 serde_json = "1.0.157"

@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::app::{App, Entry, Overlay, PermissionPrompt, PickItem, PickKind, Picker};
 use crate::i18n::{self, tr};
 use crate::pet::{self, Mood};
-use nyxar_core::{PermissionMode, PermissionRequest};
+use nyxar_core::{MateState, PermissionMode, PermissionRequest};
 
 const CW: f32 = 9.0;
 const CH: f32 = 19.0;
@@ -475,6 +475,7 @@ async fn shots() -> Vec<(&'static str, String)> {
     let (reply, _r) = tokio::sync::oneshot::channel();
     app.overlay = Overlay::Permission(PermissionPrompt {
         req: PermissionRequest {
+            who: None,
             tool: "bash".into(),
             summary: "git tag -a v0.2.0 -m \"nyxar 0.2.0\"".into(),
             detail: format!(
@@ -505,5 +506,34 @@ async fn shots() -> Vec<(&'static str, String)> {
     app.waiting = Some(std::time::Instant::now() + std::time::Duration::from_millis(41_900));
     app.pet.pose(Mood::Limit, 0);
     out.push(("limit", render(&mut app, 104, 26)));
+
+    // 6. Several models on one task.
+    let mut app = demo_app();
+    app.title = tr("Export to CSV", "Экспорт в CSV").into();
+    team(&mut app);
+    out.push(("team", render(&mut app, 104, 26)));
     out
+}
+
+fn team(app: &mut App) {
+    app.entries.push(user(tr("/team add an export to CSV with tests and a page in the docs", "/team добавь экспорт в CSV, с тестами и страницей в документации")));
+    app.entries.push(Entry::Assistant(
+        tr(
+            "The work splits into three: I write the export itself, the others take the tests and the docs.",
+            "Задача делится на три части: сам экспорт пишу я, тесты и документацию берут остальные.",
+        )
+        .into(),
+    ));
+    let mate = |name: &str, task: &str, calls, tokens| MateState { name: name.into(), task: task.into(), calls, tokens, ..Default::default() };
+    let mut tests = mate("gpt-5.1", tr("tests for the export", "тесты для экспорта"), 9, 61_000);
+    tests.now = Some(("bash".into(), "cargo test export".into()));
+    let mut docs = mate("gemini-2.5-pro", tr("page in the docs", "страница в документации"), 6, 38_000);
+    docs.done = Some(true);
+    docs.edits.push(("docs/export.md".into(), nyxar_core::diff::diff("", &"line\n".repeat(42), 0)));
+    let mut review = mate("claude-sonnet-5-5", tr("quotes and commas in the fields", "кавычки и запятые в полях"), 4, 27_000);
+    review.now = Some(("read_file".into(), "src/export.rs".into()));
+    review.cost = 0.06;
+    app.entries.push(Entry::Team { id: "1".into(), mates: vec![tests, docs, review] });
+    app.running = Some(tokio::spawn(std::future::pending::<()>()));
+    app.pet.pose(Mood::Work, 0);
 }

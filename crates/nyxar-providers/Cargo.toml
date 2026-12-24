@@ -10,7 +10,7 @@ anthropic = "0.3.0"
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 futures = "0.3.34"
-nyxar-config = { version = "0.4.3", path = "../nyxar-config" }
+nyxar-config = { version = "0.5.0", path = "../nyxar-config" }
 reqwest = { version = "0.13.5", features = ["json", "stream"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

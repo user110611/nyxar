@@ -145,7 +145,7 @@ pub fn resolve(cwd: &Path, p: &str) -> PathBuf {
     if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) }
 }
 
-fn truncate(s: String, max: usize) -> String {
+pub(crate) fn truncate(s: String, max: usize) -> String {
     if s.chars().count() <= max {
         return s;
     }
@@ -167,6 +167,10 @@ pub fn call_summary(name: &str, input: &Value, cwd: &Path) -> String {
         "bash" => s("command").to_string(),
         "web_fetch" => s("url").to_string(),
         "task" => s("description").to_string(),
+        crate::team::TEAM_TOOL => {
+            let names: Vec<&str> = input["tasks"].as_array().into_iter().flatten().filter_map(|t| t["member"].as_str()).collect();
+            names.join(", ")
+        }
         "todo_write" => format!("{} items", input["todos"].as_array().map_or(0, Vec::len)),
         _ => {
             let t = input.to_string();
@@ -227,7 +231,7 @@ struct TodoIn {
     todos: Vec<Todo>,
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(input: &Value) -> Result<T> {
+pub(crate) fn parse<T: for<'de> Deserialize<'de>>(input: &Value) -> Result<T> {
     // Streamed inputs can arrive cut off; never run a tool on a partial input.
     serde_json::from_value(input.clone()).map_err(|e| anyhow!("Invalid input for this tool: {e}. Send the call again with complete arguments."))
 }

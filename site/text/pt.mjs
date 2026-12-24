@@ -55,6 +55,7 @@ export default {
       plan: ['Segue um plano', 'Você vê qual etapa está em andamento e quantas faltam.'],
     },
     more: [
+      ['Monta uma equipe', 'Com /team vários modelos fazem a mesma tarefa ao mesmo tempo: o principal divide o trabalho e confere o resultado.'],
       ['Protege as chaves', 'Elas ficam no cofre do sistema: Credential Manager, Keychain ou Secret Service. Não em um arquivo de texto.'],
       ['Conta o dinheiro', 'Custo e contexto estão sempre no rodapé da tela. Dá para definir um limite em dólares.'],
       ['Copia com o mouse', 'Selecione o texto no chat e ele já está na área de transferência, sem bordas nem números de linha.'],

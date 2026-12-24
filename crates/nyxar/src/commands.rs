@@ -31,6 +31,7 @@ pub const BUILTIN: &[(&str, &str, &str)] = &[
     ("compact", "Summarize the conversation to free context", "Сжать разговор, чтобы освободить контекст"),
     ("btw", "Ask a side question without adding it to the context", "Побочный вопрос, который не попадёт в контекст"),
     ("compare", "Ask the same question to two models", "Задать один вопрос двум моделям"),
+    ("team", "Several models do one task together; without a task: pick them", "Несколько моделей делают одну задачу вместе; без задачи: выбрать их"),
     ("cost", "Tokens and cost of this session", "Токены и стоимость сессии"),
     ("usage", "Usage by day and model", "Расход по дням и моделям"),
     ("todos", "Show the task list", "Список задач"),
@@ -95,6 +96,12 @@ pub fn matching<'a>(cmds: &'a [Command], typed: &str) -> Vec<&'a Command> {
     v
 }
 
+/// The task in a prompt that calls the team, such as `/team fix the build`.
+pub fn team_task(prompt: &str) -> Option<&str> {
+    let task = prompt.trim_start().strip_prefix("/team")?;
+    (task.starts_with(char::is_whitespace) && !task.trim().is_empty()).then(|| task.trim())
+}
+
 /// True when the letters of `needle` appear in `hay` in order.
 pub fn fuzzy(hay: &str, needle: &str) -> bool {
     let mut it = hay.chars().flat_map(char::to_lowercase);
@@ -121,6 +128,14 @@ mod tests {
         let cmds = all(Path::new("."));
         assert_eq!(matching(&cmds, "/mod")[0].name, "model");
         assert!(matching(&cmds, "/rsm").iter().any(|c| c.name == "resume"));
+    }
+
+    #[test]
+    fn a_team_needs_a_task() {
+        assert_eq!(team_task("/team fix it\nnow"), Some("fix it\nnow"));
+        for no in ["/team", "/team  ", "/teams go", "the /team go"] {
+            assert_eq!(team_task(no), None, "{no}");
+        }
     }
 
     #[test]
