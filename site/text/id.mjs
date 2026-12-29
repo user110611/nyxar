@@ -111,7 +111,7 @@ export default {
     title: 'Pasang dalam semenit',
     steps: [
       ['Tempel perintah ke terminal', 'Program siap pakai akan diunduh. Tanpa Node, tanpa Python.'],
-      ['Jalankan nyxar di folder proyek', 'Pertama kali ia meminta kunci penyedia. Ollama tidak memerlukannya.'],
+      ['Jalankan nyxar di folder proyek', 'Pertama kali, masuk lewat browser atau tambahkan kunci penyedia. Ollama tidak memerlukan keduanya.'],
       ['Tulis apa yang ingin dilakukan', 'Bantuan dibuka dengan f1, pengaturan dengan f2.'],
     ],
     files: 'Arsip siap pakai ada di', filesLink: 'rilis GitHub',

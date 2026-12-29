@@ -111,7 +111,7 @@ export default {
     title: 'Bir dakikada kur',
     steps: [
       ['Komutu terminale yapıştır', 'Hazır programı indirir. Node da Python da gerekmez.'],
-      ['nyxar’ı proje klasöründe çalıştır', 'İlk seferde sağlayıcı anahtarını sorar. Ollama için gerekmez.'],
+      ['nyxar’ı proje klasöründe çalıştır', 'İlk seferde tarayıcıdan giriş yap ya da bir sağlayıcı anahtarı ekle. Ollama için ikisi de gerekmez.'],
       ['Ne istediğini yaz', 'Yardım f1, ayarlar f2 ile açılır.'],
     ],
     files: 'Hazır arşivler:', filesLink: 'GitHub sürümleri',

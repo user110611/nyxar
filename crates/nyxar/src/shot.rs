@@ -452,6 +452,16 @@ async fn shots() -> Vec<(&'static str, String)> {
     app.overlay = Overlay::Settings(crate::app::SettingsMenu { sel: 3, ..Default::default() });
     out.push(("settings", render(&mut app, 104, 30)));
 
+    let mut app = demo_app();
+    app.overlay = Overlay::SignIn(crate::app::SignInBox {
+        link: "https://openrouter.ai/auth?code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&key_label=nyxar".into(),
+        here: true,
+        pasted: String::new(),
+        message: None,
+        send: tokio::sync::mpsc::unbounded_channel().0,
+    });
+    out.push(("signin", render(&mut app, 104, 24)));
+
     // 4. A permission prompt while the agent works.
     let mut app = demo_app();
     app.status.mode = PermissionMode::Ask;

@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use crate::attach::{self, Content, Image};
 use crate::card::Card;
 use crate::clip::{self, Clip};
+use crate::signin;
 use crate::commands::{self, Command};
 use crate::i18n::{self, t, tr};
 use crate::input::Input;
@@ -125,6 +126,22 @@ pub struct LoginForm {
     pub custom: bool,
 }
 
+/// Waits for the user to sign in in the browser.
+pub struct SignInBox {
+    pub link: String,
+    /// Whether the browser comes back here by itself.
+    pub here: bool,
+    pub pasted: String,
+    pub message: Option<String>,
+    pub send: UnboundedSender<String>,
+}
+
+impl SignInBox {
+    fn open(&mut self) {
+        self.message = signin::open_in_browser(&self.link).err().map(|e| format!("⚠ {e}"));
+    }
+}
+
 pub struct PermissionPrompt {
     pub req: PermissionRequest,
     pub sel: usize,
@@ -137,6 +154,7 @@ pub enum Overlay {
     None,
     Picker(Picker),
     Login(LoginForm),
+    SignIn(SignInBox),
     Permission(PermissionPrompt),
     Text { title: String, body: String, scroll: usize },
     Settings(SettingsMenu),
@@ -157,6 +175,10 @@ pub enum UiMsg {
     Models { provider: String, result: Result<Vec<ModelInfo>, String> },
     Title(String),
     LoginTest(String),
+    /// The key from a sign-in in the browser.
+    SignedIn(String),
+    /// What went wrong with it.
+    SignInProblem(String),
     Aside { title: String, body: String },
     ShellDone { command: String, output: String, ok: bool },
     Mcp(Arc<McpHub>),
@@ -204,7 +226,7 @@ pub fn make_provider(cfg: &Config, id: &str) -> Result<SharedProvider> {
     let entry = cfg.provider_entry(id).ok_or_else(|| anyhow!("unknown provider {id}"))?;
     let key = Secrets::get(id, Some(entry)).map(|k| k.0);
     if key.is_none() && !entry.key_optional && entry.kind != ProviderKind::Anthropic {
-        bail!("No API key for {}. Run /login to add one.", entry.label);
+        bail!("{} is not connected. Sign in with /login.", entry.label);
     }
     build_provider(id, entry, key)
 }
@@ -233,6 +255,7 @@ pub fn key_status(id: &str, entry: &ProviderEntry) -> String {
         Some((k, nyxar_config::KeySource::Keychain)) => format!("{}  {}", t("connected"), mask_key(&k)),
         Some((k, nyxar_config::KeySource::Env)) => format!("{}  {}", t("from env"), mask_key(&k)),
         None if entry.key_optional => t("no key needed").to_string(),
+        None if signin::offered(id, entry) => tr("sign in with an account, no key", "вход по аккаунту, без ключа").to_string(),
         None => t("not connected").to_string(),
     }
 }
@@ -312,6 +335,9 @@ pub struct App {
     pub next_check: Option<Instant>,
     /// Set to leave and start the installed version.
     pub restart: bool,
+    /// The sign-in that waits for the browser. It goes on when a question of
+    /// the agent takes the place of its window.
+    signing_in: Option<tokio::task::AbortHandle>,
 }
 
 /// Makes shortcuts work on any layout, and AltGr type its characters.
@@ -493,6 +519,7 @@ impl App {
             next_check: None,
             restart: false,
             config_path: None,
+            signing_in: None,
             cfg,
             cwd,
         };
@@ -776,6 +803,7 @@ impl App {
                 let line = s.trim().lines().next().unwrap_or_default();
                 match &mut self.overlay {
                     Overlay::Login(f) => f.fields[f.focus].value.push_str(line),
+                    Overlay::SignIn(f) => f.pasted.push_str(line),
                     Overlay::Picker(p) => {
                         p.filter.push_str(line);
                         p.sel = 0;
@@ -829,7 +857,7 @@ impl App {
             Overlay::Text { scroll, .. } => *scroll = step(*scroll, 3),
             Overlay::Picker(p) => p.sel = step(p.sel, 1).min(p.visible().len().saturating_sub(1)),
             Overlay::Settings(m) if m.edit.is_none() => m.sel = step(m.sel, 1).min(settings::all().len() - 1),
-            Overlay::Settings(_) | Overlay::Login(_) => {}
+            Overlay::Settings(_) | Overlay::Login(_) | Overlay::SignIn(_) => {}
         }
     }
 
@@ -1144,6 +1172,15 @@ impl App {
                     f.focus = (f.focus + f.fields.len() - 1) % f.fields.len();
                     Overlay::Login(f)
                 }
+                KeyCode::Char('o') if ctrl => {
+                    if let Some(page) = signin::key_page(&f.provider) {
+                        f.message = Some(match signin::open_in_browser(page) {
+                            Ok(()) => page.into(),
+                            Err(_) => format!("⚠ {page}"),
+                        });
+                    }
+                    Overlay::Login(f)
+                }
                 KeyCode::Char('t') if ctrl => {
                     self.test_login(&f);
                     f.message = Some("Testing…".into());
@@ -1169,6 +1206,36 @@ impl App {
                 }
                 _ => Overlay::Login(f),
             },
+            Overlay::SignIn(mut f) => {
+                match k.code {
+                    KeyCode::Esc => {
+                        self.stop_sign_in();
+                        return self.open_login();
+                    }
+                    KeyCode::Char('k') if ctrl => {
+                        self.stop_sign_in();
+                        self.overlay = Overlay::Login(self.login_form(signin::PROVIDER));
+                        return;
+                    }
+                    KeyCode::Char('y') if ctrl => {
+                        f.message = Some(match clip::copy(&f.link) {
+                            Ok(()) => format!("✓ {}", tr("Link copied", "Ссылка скопирована")),
+                            Err(e) => format!("✗ {e}"),
+                        });
+                    }
+                    KeyCode::Enter if f.pasted.trim().is_empty() => f.open(),
+                    KeyCode::Enter => {
+                        let _ = f.send.send(std::mem::take(&mut f.pasted));
+                        f.message = Some("Testing…".into());
+                    }
+                    KeyCode::Backspace => {
+                        f.pasted.pop();
+                    }
+                    KeyCode::Char(c) if !ctrl => f.pasted.push(c),
+                    _ => {}
+                }
+                Overlay::SignIn(f)
+            }
             Overlay::Picker(mut p) => {
                 let n = p.visible().len();
                 match k.code {
@@ -1295,6 +1362,9 @@ impl App {
             PickKind::Resume => self.resume(&it.key).await,
             PickKind::History => self.input.set(&it.key),
             PickKind::Provider => {
+                if self.cfg.provider_entry(&it.key).is_some_and(|e| signin::offered(&it.key, e)) {
+                    return self.start_sign_in().await;
+                }
                 self.overlay = Overlay::Login(self.login_form(&it.key));
             }
             PickKind::Rewind => {
@@ -1340,7 +1410,7 @@ impl App {
                 group: String::new(),
             })
             .collect();
-        items.sort_by_key(|i| (i.key != "anthropic", i.label.clone()));
+        items.sort_by_key(|i| (i.key != signin::PROVIDER, i.key != "anthropic", i.label.clone()));
         items.push(PickItem {
             key: "__custom".into(),
             label: "Custom endpoint".into(),
@@ -1351,8 +1421,62 @@ impl App {
             PickKind::Provider,
             t("Connect a provider"),
             items,
-            "enter add key · ctrl+t test · ctrl+x remove key · esc close",
+            "enter connect · ctrl+t test · ctrl+x remove key · esc close",
         ));
+    }
+
+    /// Opens the browser to sign in to OpenRouter and waits for it.
+    async fn start_sign_in(&mut self) {
+        self.stop_sign_in();
+        let here = !signin::is_remote();
+        let attempt = match signin::SignIn::start(here).await {
+            Ok(a) => a,
+            Err(e) => return self.error(format!("{e:#}")),
+        };
+        let (send, pasted) = mpsc::unbounded_channel();
+        let mut form = SignInBox { link: attempt.link.clone(), here, pasted: String::new(), message: None, send };
+        let connected = self.cfg.provider_entry(signin::PROVIDER).is_some_and(|e| Secrets::get(signin::PROVIDER, Some(e)).is_some());
+        if connected {
+            form.message = Some(tr("Already connected. Press enter to sign in to another account.", "Уже подключено. Нажми enter, чтобы войти в другой аккаунт.").into());
+        } else if here {
+            form.open();
+        }
+        self.overlay = Overlay::SignIn(form);
+        let tx = self.ui_tx.clone();
+        let task = tokio::spawn(async move {
+            let problems = tx.clone();
+            let end = attempt.key(pasted, move |e| drop(problems.send(UiMsg::SignInProblem(e)))).await;
+            let _ = tx.send(end.map_or_else(|e| UiMsg::SignInProblem(e.to_string()), UiMsg::SignedIn));
+        });
+        self.signing_in = Some(task.abort_handle());
+    }
+
+    fn stop_sign_in(&mut self) {
+        if let Some(task) = self.signing_in.take() {
+            task.abort();
+        }
+    }
+
+    fn signed_in(&mut self, key: &str) {
+        self.signing_in = None;
+        let waited = matches!(self.overlay, Overlay::SignIn(_));
+        if let Err(e) = Secrets::set(signin::PROVIDER, key) {
+            if waited {
+                self.overlay = Overlay::None;
+            }
+            return self.error(e.to_string());
+        }
+        self.success("OpenRouter connected.");
+        let mut cfg = self.cfg.clone();
+        if signin::adopt(&mut cfg) {
+            self.apply_model(&cfg.provider, &cfg.model, true);
+        }
+        if waited {
+            self.open_models(PickKind::Model);
+            if let Overlay::Picker(p) = &mut self.overlay {
+                p.hint = "type free for models that cost nothing · enter apply · ctrl+d set as default · esc close".into();
+            }
+        }
     }
 
     fn login_form(&self, provider: &str) -> LoginForm {
@@ -1374,8 +1498,9 @@ impl App {
         let entry = self.cfg.provider_entry(provider);
         let label = entry.map(|e| e.label.clone()).unwrap_or_else(|| provider.into());
         let hint = match provider {
-            "anthropic" => "Or run `ant auth login` in a terminal and leave this empty.",
+            "anthropic" => "ctrl+o opens the page with your keys. After `ant auth login` this may stay empty.",
             "ollama" | "lmstudio" => "Local servers need no key. Press enter to use it.",
+            id if signin::key_page(id).is_some() => "ctrl+o opens the page with your keys. Copy one, paste it here and press enter.",
             _ => "Paste the key and press enter.",
         };
         LoginForm {
@@ -2247,6 +2372,11 @@ impl App {
                 Overlay::Picker(p) if p.kind == PickKind::Provider => p.hint = m,
                 _ => self.notice(m),
             },
+            UiMsg::SignedIn(key) => self.signed_in(&key),
+            UiMsg::SignInProblem(e) => match &mut self.overlay {
+                Overlay::SignIn(f) => f.message = Some(format!("✗ {e}")),
+                _ => self.warn(e),
+            },
             UiMsg::Aside { title, body } => self.tell(Entry::Aside { title, body }),
             UiMsg::ShellDone { command, output, ok } => {
                 self.pet.play(if ok { Mood::Done } else { Mood::Fail });
@@ -2865,6 +2995,33 @@ mod tests {
         // The same paste again puts the text itself into the editor.
         app.paste(&lines(40)).await;
         assert_eq!(app.input.text(), format!("look at this {}", lines(40)));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_waits_until_it_is_cancelled() {
+        let mut app = test_app();
+        app.open_login();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        let Overlay::SignIn(f) = &app.overlay else { panic!("no sign-in") };
+        assert!(f.here && f.link.starts_with("https://openrouter.ai/auth?"), "{}", f.link);
+        app.on_event(Event::Paste("http://localhost:1/callback?code=x\n".into())).await;
+        let Overlay::SignIn(f) = &app.overlay else { panic!("no sign-in") };
+        assert_eq!(f.pasted, "http://localhost:1/callback?code=x");
+
+        // A question of the agent takes the window, not the sign-in.
+        let task = app.signing_in.clone().unwrap();
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        let req = PermissionRequest { who: None, tool: "bash".into(), summary: "rm".into(), detail: "rm x".into(), outside: None, reply };
+        app.on_agent(AgentEvent::Permission(req));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+
+        app.start_sign_in().await;
+        let task = app.signing_in.clone().unwrap();
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(task.is_finished() && matches!(app.overlay, Overlay::Picker(_)));
     }
 
     #[tokio::test]

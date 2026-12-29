@@ -111,7 +111,7 @@ export default {
     title: 'Zainstaluj w minutę',
     steps: [
       ['Wklej polecenie do terminala', 'Pobierze gotowy program. Bez Node i bez Pythona.'],
-      ['Uruchom nyxar w folderze projektu', 'Za pierwszym razem zapyta o klucz dostawcy. Ollama go nie potrzebuje.'],
+      ['Uruchom nyxar w folderze projektu', 'Za pierwszym razem zalogujesz się w przeglądarce albo dodasz klucz dostawcy. Ollama nie potrzebuje ani jednego, ani drugiego.'],
       ['Napisz, co zrobić', 'Pomoc otwiera f1, ustawienia f2.'],
     ],
     files: 'Gotowe archiwa są w', filesLink: 'wydaniach na GitHubie',

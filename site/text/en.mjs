@@ -50,7 +50,7 @@ export default {
       diff: ['Edits with precision', 'The words that changed stand out in every line. Checking an edit takes a second.'],
       ask: ['Asks before, not after', 'You see the whole command. Allow it once, for the session, or refuse and say what to do.'],
       limit: ['Waits out rate limits', 'It counts down and sends the request again. Yux takes a break meanwhile.'],
-      model: ['Works with any model', 'Claude, OpenAI, Gemini, OpenRouter or your own address. Ollama and LM Studio need no key and no internet.'],
+      model: ['Works with any model', 'Claude, OpenAI, Gemini, OpenRouter or your own address. OpenRouter takes a browser sign-in instead of a key. Ollama and LM Studio need no key and no internet.'],
       attach: ['Reads screenshots', 'A picture goes right into the question. A long log folds up and stays out of the way.'],
       rewind: ['Rewinds everything at once', '/rewind brings files and conversation back to any request of yours.'],
       plan: ['Keeps a plan', 'You see which step is running and how many are left.'],
@@ -113,7 +113,7 @@ export default {
     title: 'Install it in a minute',
     steps: [
       ['Paste the command into a terminal', 'It downloads a ready program. No Node, no Python.'],
-      ['Run nyxar in your project folder', 'The first time it asks for a provider key. Ollama needs none.'],
+      ['Run nyxar in your project folder', 'The first time you sign in through the browser or add a provider key. Ollama needs neither.'],
       ['Write what you want done', 'Help opens with f1, settings with f2.'],
     ],
     files: 'Ready archives are in the', filesLink: 'GitHub releases',

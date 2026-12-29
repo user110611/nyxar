@@ -35,6 +35,7 @@ pub async fn run(cfg: &Config) -> String {
             Some((k, src)) => format!("{} ({:?})", mask_key(k), src),
             None if entry.key_optional => tr("no key needed", "ключ не нужен").into(),
             None if entry.kind == ProviderKind::Anthropic => tr("no key in nyxar; `ant auth login` or ANTHROPIC_API_KEY also work", "ключа в nyxar нет; подойдут и `ant auth login` или ANTHROPIC_API_KEY").into(),
+            None if crate::signin::offered(id, entry) => tr("not connected; /login signs you in in the browser", "не подключён; вход в браузере через /login").into(),
             None => tr("no key", "нет ключа").into(),
         };
         let gone = tr(" · not reachable", " · недоступен");

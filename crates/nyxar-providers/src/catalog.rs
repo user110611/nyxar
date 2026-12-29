@@ -57,6 +57,10 @@ pub fn price_per_mtok(model: &str) -> Option<(f64, f64)> {
     if let Some([input, output]) = own_price(&PRICES.read().unwrap_or_else(|e| e.into_inner()), model) {
         return Some((input, output));
     }
+    // OpenRouter marks the models that cost nothing.
+    if model.ends_with(":free") || model == "openrouter/free" {
+        return Some((0.0, 0.0));
+    }
     Some(match model {
         "claude-fable-5-2" => (8.0, 40.0),
         "claude-opus-5-5" => (4.0, 20.0),

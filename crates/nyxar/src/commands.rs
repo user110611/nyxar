@@ -18,7 +18,7 @@ pub const BUILTIN: &[(&str, &str, &str)] = &[
     ("paste", "Attach an image or text from the clipboard", "Прикрепить картинку или текст из буфера"),
     ("screenshot", "Select a part of the screen and attach it", "Выделить область экрана и прикрепить"),
     ("copy", "Copy the last answer; /copy code: only its last code block", "Скопировать ответ; /copy code: только последний блок кода"),
-    ("login", "Connect a provider and its API key", "Подключить провайдера и ключ"),
+    ("login", "Sign in or connect a provider with a key", "Войти в аккаунт или подключить провайдера ключом"),
     ("logout", "Remove the active provider's key", "Удалить ключ активного провайдера"),
     ("model", "Switch model and effort", "Сменить модель и размышление"),
     ("effort", "Set reasoning effort: low, medium, high, xhigh, max", "Размышление: low, medium, high, xhigh, max"),

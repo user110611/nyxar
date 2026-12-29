@@ -42,6 +42,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         Overlay::Picker(_) => draw_picker(f, app, full),
         Overlay::Login(_) => draw_login(f, app, full),
+        Overlay::SignIn(_) => draw_sign_in(f, app, full),
         Overlay::Text { .. } => draw_text(f, app, full),
         Overlay::Settings(_) => draw_settings(f, app, full),
     }
@@ -554,7 +555,7 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                 l.push(Span::styled(format!("v{}", env!("CARGO_PKG_VERSION")), th.dim()));
                 l.push(Span::styled(format!("  ·  {}  ·  {}", app.status.model, app.cwd.display()), th.faint()));
                 out.push(Line::from(l));
-                out.push(Line::from(Span::styled(tr("  f1 help · f2 settings · /login keys · /model switch model", "  f1 справка · f2 настройки · /login ключи · /model сменить модель"), th.faint())));
+                out.push(Line::from(Span::styled(tr("  f1 help · f2 settings · /login sign in · /model switch model", "  f1 справка · f2 настройки · /login вход · /model сменить модель"), th.faint())));
                 out.push(Line::raw(""));
             }
             Entry::User { text, full } => {
@@ -1041,6 +1042,49 @@ fn draw_login(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+fn draw_sign_in(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::SignIn(form) = &app.overlay else { return };
+    let th = app.theme;
+    let iw = area.width.min(80).saturating_sub(4) as usize;
+    let mut lines = Vec::new();
+    let mut say = |text: &str, style| {
+        lines.extend(wrap_plain(text, style, iw, vec![], vec![]));
+        lines.push(Line::raw(""));
+    };
+    say(
+        if form.here {
+            tr("Sign in or create an account in the browser. nyxar gets access by itself, there is no key to copy.", "Войди в аккаунт или создай его в браузере. Доступ nyxar получит сам, ключ копировать не нужно.")
+        } else {
+            tr("Open this link in a browser, sign in and paste the code from that page here.", "Открой ссылку в браузере, войди и вставь сюда код с той страницы.")
+        },
+        th.text(),
+    );
+    // In pieces as wide as the window, so that all of it can be selected.
+    let link: Vec<char> = form.link.chars().collect();
+    let link = link.chunks(iw.max(1)).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("\n");
+    say(&link, th.dim());
+    say(tr("One account opens Claude, GPT, Gemini and models that cost nothing.", "Один аккаунт открывает Claude, GPT, Gemini и бесплатные модели."), th.dim());
+    if form.here {
+        say(tr("Browser on another computer? Paste the address it ended up at.", "Браузер на другом компьютере? Вставь адрес, на котором он остановился."), th.faint());
+    }
+    lines.pop();
+    // The end of it, where the caret is.
+    let skip = (form.pasted.chars().count() + 3).saturating_sub(iw);
+    let shown = format!("{}▏", form.pasted.chars().skip(skip).collect::<String>());
+    lines.extend([Line::from(vec![Span::styled("› ", th.bold()), Span::styled(shown, th.text())]), Line::raw("")]);
+    let m = form.message.clone().unwrap_or_else(|| tr("Waiting for you to sign in…", "Жду, пока ты войдёшь…").into());
+    lines.extend(wrap_plain(&msg(&m), th.marked(&m).unwrap_or(th.dim()), iw, vec![], vec![]));
+    let keys = tr("enter open again · ctrl+y copy link · ctrl+k use a key · esc back", "enter открыть ещё раз · ctrl+y скопировать ссылку · ctrl+k ввести ключ · esc назад");
+    lines.extend(wrap_plain(keys, th.faint(), iw, vec![], vec![]));
+
+    let r = centered(area, 80, lines.len() as u16 + 2);
+    f.render_widget(Clear, r);
+    let block = panel(app, "OpenRouter");
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_text(f: &mut Frame, full: &mut App, area: Rect) {
     let app = &*full;
     let Overlay::Text { title, body, scroll } = &app.overlay else { return };
@@ -1151,6 +1195,7 @@ mod tests {
     use super::*;
     use crate::app::{App, Entry};
     use crate::theme::Theme;
+    use crossterm::event::{Event, KeyCode};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1447,6 +1492,21 @@ mod tests {
         let screen = dump(&term);
         println!("{screen}");
         assert!(screen.contains("Custom endpoint"));
+
+        // The whole link is on the screen, and the keys below it too.
+        app.on_event(Event::Key(KeyCode::Enter.into())).await;
+        let Overlay::SignIn(form) = &app.overlay else { panic!("no sign-in") };
+        let link = form.link.clone();
+        for (w, h) in [(90, 30), (60, 24), (30, 8), (6, 3)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            if w >= 60 {
+                let screen = dump(&term);
+                println!("{screen}");
+                let inside: String = screen.lines().filter_map(|l| l.split('│').nth(1)).map(str::trim).collect();
+                assert!(inside.contains(&link) && screen.contains("esc back"), "{screen}");
+            }
+        }
 
         app.overlay = Overlay::None;
         app.paste(&"some line\n".repeat(30)).await;

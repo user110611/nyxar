@@ -111,7 +111,7 @@ export default {
     title: '一分钟装好',
     steps: [
       ['把命令粘贴到终端', '会下载编译好的程序，不需要 Node 或 Python。'],
-      ['在项目文件夹里运行 nyxar', '第一次运行时会询问服务商的密钥。Ollama 不需要。'],
+      ['在项目文件夹里运行 nyxar', '第一次运行时，在浏览器中登录或添加服务商的密钥。Ollama 两者都不需要。'],
       ['写下你想做的事', 'f1 打开帮助，f2 打开设置。'],
     ],
     files: '编译好的文件：', filesLink: 'GitHub Releases', end: '',

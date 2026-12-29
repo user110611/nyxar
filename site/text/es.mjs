@@ -111,7 +111,7 @@ export default {
     title: 'Instálalo en un minuto',
     steps: [
       ['Pega el comando en una terminal', 'Descarga un programa ya compilado. Sin Node ni Python.'],
-      ['Ejecuta nyxar en la carpeta del proyecto', 'La primera vez pide la clave del proveedor. Ollama no la necesita.'],
+      ['Ejecuta nyxar en la carpeta del proyecto', 'La primera vez inicias sesión en el navegador o añades la clave de un proveedor. Ollama no necesita nada de eso.'],
       ['Escribe qué quieres hacer', 'La ayuda se abre con f1, los ajustes con f2.'],
     ],
     files: 'Los archivos listos están en las', filesLink: 'versiones de GitHub',

@@ -70,56 +70,57 @@ pub fn wrap(
     let max = width.max(rest_w + 10);
     let mut line_has_text = false;
 
+    // Words, keeping the spaces with them. One may change its style on the way.
+    let mut tokens: Vec<(&str, Style)> = Vec::new();
     for (text, style) in pieces {
-        // Split into words, keeping the spaces with them.
-        let mut tokens: Vec<String> = Vec::new();
-        let mut buf = String::new();
-        for ch in text.chars() {
-            buf.push(ch);
-            if ch == ' ' {
-                tokens.push(std::mem::take(&mut buf));
+        tokens.extend(text.split_inclusive(' ').map(|t| (t, *style)));
+    }
+    for (i, (tok, style)) in tokens.iter().enumerate() {
+        let w = tok.width();
+        let starts = i == 0 || tokens[i - 1].0.ends_with(' ');
+        let mut need = tok.trim_end().width();
+        if starts {
+            // What follows without a space, such as a full stop, stays with it.
+            let end = tokens[i..].iter().position(|t| t.0.ends_with(' ')).map_or(tokens.len(), |n| i + n + 1);
+            let whole = tokens[i..end].iter().map(|t| t.0.trim_end().width()).sum::<usize>();
+            if whole <= max - rest_w {
+                need = whole;
             }
         }
-        if !buf.is_empty() {
-            tokens.push(buf);
-        }
-        for tok in tokens {
-            let w = tok.width();
-            if line_has_text && cur_w + tok.trim_end().width() > max {
-                if let Some(last) = cur.last_mut() {
-                    let trimmed = last.content.trim_end().to_string();
-                    last.content = trimmed.into();
-                }
-                lines.push(Line::from(std::mem::take(&mut cur)));
-                cur = next(Join::Space);
-                cur_w = rest_w;
-                line_has_text = false;
-                if tok.trim().is_empty() {
-                    continue;
-                }
+        if line_has_text && cur_w + need > max {
+            if let Some(last) = cur.last_mut() {
+                let trimmed = last.content.trim_end().to_string();
+                last.content = trimmed.into();
             }
-            // A single word longer than the line: hard-break it.
-            if cur_w + w > max && w > max - rest_w {
-                let mut chunk = String::new();
-                for ch in tok.chars() {
-                    let cw = UnicodeWidthStr::width(ch.to_string().as_str());
-                    if cur_w + chunk.width() + cw > max {
-                        cur.push(Span::styled(std::mem::take(&mut chunk), *style));
-                        lines.push(Line::from(std::mem::take(&mut cur)));
-                        cur = next(Join::Word);
-                        cur_w = rest_w;
-                    }
-                    chunk.push(ch);
-                }
-                cur_w += chunk.width();
-                cur.push(Span::styled(chunk, *style));
-                line_has_text = true;
+            lines.push(Line::from(std::mem::take(&mut cur)));
+            cur = next(if starts { Join::Space } else { Join::Word });
+            cur_w = rest_w;
+            line_has_text = false;
+            if tok.trim().is_empty() {
                 continue;
             }
-            cur_w += w;
-            cur.push(Span::styled(tok, *style));
-            line_has_text = true;
         }
+        // A single word longer than the line: hard-break it.
+        if cur_w + w > max && w > max - rest_w {
+            let mut chunk = String::new();
+            for ch in tok.chars() {
+                let cw = UnicodeWidthStr::width(ch.to_string().as_str());
+                if cur_w + chunk.width() + cw > max {
+                    cur.push(Span::styled(std::mem::take(&mut chunk), *style));
+                    lines.push(Line::from(std::mem::take(&mut cur)));
+                    cur = next(Join::Word);
+                    cur_w = rest_w;
+                }
+                chunk.push(ch);
+            }
+            cur_w += chunk.width();
+            cur.push(Span::styled(chunk, *style));
+            line_has_text = true;
+            continue;
+        }
+        cur_w += w;
+        cur.push(Span::styled(tok.to_string(), *style));
+        line_has_text = true;
     }
     lines.push(Line::from(cur));
     lines
@@ -301,6 +302,16 @@ mod tests {
         for l in &lines {
             assert!(l.width() <= 10, "{l:?}");
         }
+    }
+
+    #[test]
+    fn a_full_stop_stays_with_its_word() {
+        let t = Theme::dark();
+        let shown = |text: &str, w| markdown(text, &t, w, vec![], vec![]).iter().map(|l| l.to_string().trim_end().to_string()).collect::<Vec<_>>();
+        assert_eq!(shown("checks `block` and `error`. Tests pass.", 26), ["checks block and error.", "Tests pass."]);
+        assert_eq!(shown("ab **bold**-ish `x`", 10), ["ab", "bold-ish x"]);
+        // A word with no room at all still breaks.
+        assert_eq!(shown("`aaaaaaaa`bbbb cc", 10), ["aaaaaaaa", "bbbb cc"]);
     }
 
     #[test]

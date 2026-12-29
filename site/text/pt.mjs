@@ -111,7 +111,7 @@ export default {
     title: 'Instale em um minuto',
     steps: [
       ['Cole o comando em um terminal', 'Ele baixa o programa pronto. Sem Node, sem Python.'],
-      ['Rode o nyxar na pasta do projeto', 'Na primeira vez ele pede a chave do provedor. O Ollama não precisa.'],
+      ['Rode o nyxar na pasta do projeto', 'Na primeira vez, entre pelo navegador ou adicione a chave de um provedor. O Ollama não precisa de nada disso.'],
       ['Escreva o que quer fazer', 'A ajuda abre com f1, as configurações com f2.'],
     ],
     files: 'Os arquivos prontos estão nas', filesLink: 'versões do GitHub',

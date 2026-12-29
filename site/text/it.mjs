@@ -49,7 +49,7 @@ export default {
       diff: ['Modifica con precisione', 'In ogni riga risaltano le parole cambiate. Controllare una modifica richiede un secondo.'],
       ask: ['Chiede prima, non dopo', "Vedi il comando per intero. Consentilo una volta, per la sessione, oppure rifiuta e di' cosa fare."],
       limit: ['Aspetta la fine dei limiti', 'Mostra il conto alla rovescia e ripete la richiesta. Intanto Yux si riposa.'],
-      model: ['Funziona con ogni modello', 'Claude, OpenAI, Gemini, OpenRouter o un tuo indirizzo. Ollama e LM Studio non richiedono né chiave né internet.'],
+      model: ['Funziona con ogni modello', 'Claude, OpenAI, Gemini, OpenRouter o un tuo indirizzo. A OpenRouter accedi dal browser, senza chiave. Ollama e LM Studio non richiedono né chiave né internet.'],
       attach: ['Capisce gli screenshot', "L'immagine va dritta nella domanda. Un log lungo si ripiega e non dà fastidio."],
       rewind: ['Annulla tutto in una volta', '/rewind riporta file e conversazione a qualsiasi tua richiesta.'],
       plan: ['Segue un piano', 'Vedi quale passo è in corso e quanti ne mancano.'],
@@ -111,7 +111,7 @@ export default {
     title: 'Installalo in un minuto',
     steps: [
       ['Incolla il comando in un terminale', 'Scarica un programma già pronto. Niente Node, niente Python.'],
-      ['Avvia nyxar nella cartella del progetto', 'La prima volta chiede la chiave del fornitore. A Ollama non serve.'],
+      ['Avvia nyxar nella cartella del progetto', 'La prima volta accedi dal browser o aggiungi la chiave di un fornitore. Con Ollama non serve nessuna delle due cose.'],
       ['Scrivi cosa vuoi fare', "L'aiuto si apre con f1, le impostazioni con f2."],
     ],
     files: 'Gli archivi pronti sono nelle', filesLink: 'release di GitHub',

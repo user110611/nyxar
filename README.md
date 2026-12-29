@@ -31,7 +31,8 @@ nyxar читает и правит файлы, запускает команды
 - **Юкс.** Летучая мышь сидит рядом с полем ввода и показывает, чем занят nyxar: думает, работает, ждет разрешения, радуется или устала от лимитов. По файлам он бегает глазами, правки печатает крыльями, после долгой работы танцует, а от скуки ловит светлячка. Если долго не печатать, засыпает вниз головой. На Новый год надевает колпак. Погладить можно мышью или через `/yux`, отключить в `f2`.
 - **Любая модель.** Claude (официальный SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, локальные Ollama и LM Studio, свой адрес. Модель и провайдер меняются на лету через `/model`.
 - **Несколько моделей на одну задачу.** `/team добавь экспорт в CSV с тестами`: главная модель делит работу, остальные делают свои части одновременно, а она проверяет результат и собирает все вместе. Кто помогает, выбирается в `/team` без задачи, модели могут быть от разных провайдеров. Видно, чем занят каждый и сколько это стоит. Один файл двое сразу не правят, `/rewind` откатывает работу всей команды.
-- **Ключи в системном хранилище.** `/login` кладет ключ в Windows Credential Manager, macOS Keychain или Secret Service, а не в файл.
+- **Вход по аккаунту.** `/login` открывает браузер, вы входите в OpenRouter, и nyxar сам получает доступ. Ключ копировать не нужно. В одном аккаунте Claude, GPT, Gemini и бесплатные модели.
+- **Ключи в системном хранилище.** Для остальных провайдеров `/login` открывает страницу с ключами по `ctrl+o` и кладет ключ в Windows Credential Manager, macOS Keychain или Secret Service, а не в файл.
 - **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Команда перед запуском видна целиком, длинную листают `pgup` и `pgdn`. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого. О каждом файле вне папки проекта nyxar спрашивает отдельно, даже если его нужно только прочитать.
 - **История и откат.** Сессии хранятся локально в SQLite. Есть `/resume` с поиском, форк, `nyxar -c`. `/rewind` откатывает и файлы, и разговор к любому запросу.
 - **Деньги и контекст на виду.** Токены и стоимость считаются в реальном времени. Есть лимит бюджета, индикатор контекста и автосжатие.
@@ -101,11 +102,18 @@ nyxar -c                                # продолжить последню�
 nyxar -p "объясни src/main.rs"          # один запрос без интерфейса
 nyxar -p "найди TODO" --json            # события в JSON для скриптов и CI
 nyxar -p "добавь тесты" --team          # задачу делают все модели из team
+nyxar login                             # войти в OpenRouter через браузер
 nyxar doctor                            # проверить ключи, сеть и MCP
 nyxar update                            # обновиться до последней версии
 ```
 
-Для Claude можно не вводить ключ: достаточно войти через `ant auth login` или задать `ANTHROPIC_API_KEY`.
+Проще всего начать так: `/login`, «OpenRouter», войти в браузере. nyxar сразу включит бесплатные модели, другую можно выбрать в `/model`. Платные модели списывают деньги с баланса OpenRouter. Если nyxar работает на сервере по SSH, откройте ссылку на своем компьютере и вставьте код с той страницы.
+
+Для Claude напрямую нужен ключ API из Claude Console, вход через `ant auth login` или переменная `ANTHROPIC_API_KEY`. Войти по подписке Claude Pro или Max нельзя: Anthropic не разрешает это сторонним программам.
+
+<p align="center">
+  <img src="assets/screenshot-signin.svg" alt="Вход в OpenRouter через браузер" width="820">
+</p>
 
 ## Клавиши
 
@@ -203,7 +211,7 @@ post_tool = ["cargo fmt"]
 
 - Works with Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible endpoint. Switch models live with `/model`.
 - Several models on one task: with `/team add a CSV export with tests` the active model splits the work, the others do their parts at the same time, and it checks the result. `/team` alone picks who helps, from any provider.
-- API keys live in the system keychain.
+- Sign in with an account: `/login` or `nyxar login` opens OpenRouter in the browser, and there is no key to copy. Keys of the other providers live in the system keychain.
 - Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain. Files outside the project folder always need your approval, even to be read. There is no sandbox: an approved command runs with your own rights.
 - Local SQLite sessions with search, fork and `nyxar -c`. `/rewind` restores both files and conversation.
 - Live token and cost tracking, budget limit, context meter, auto-compact.

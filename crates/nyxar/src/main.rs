@@ -17,6 +17,7 @@ mod pet;
 mod select;
 mod settings;
 mod side;
+mod signin;
 mod text;
 mod theme;
 mod ui;
@@ -83,6 +84,8 @@ struct Cli {
 enum Cmd {
     /// Check keys, network and MCP servers.
     Doctor,
+    /// Sign in to OpenRouter in the browser, without an API key.
+    Login,
     /// Install the latest version from GitHub.
     Update,
     /// List recent sessions.
@@ -132,6 +135,7 @@ async fn run(cli: Cli) -> Result<Option<Vec<String>>> {
             print!("{}", doctor::run(&cfg).await);
             return Ok(None);
         }
+        Some(Cmd::Login) => return signin::in_terminal(&mut cfg).await.map(|()| None),
         Some(Cmd::Update) => {
             let Some(version) = update::check().await? else {
                 println!("nyxar {} · {}", update::CURRENT, i18n::tr("this is the latest version", "это последняя версия"));
