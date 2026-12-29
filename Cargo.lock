@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "nyxar"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "nyxar-config"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2386,7 +2386,7 @@ dependencies = [
 
 [[package]]
 name = "nyxar-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2407,7 +2407,7 @@ dependencies = [
 
 [[package]]
 name = "nyxar-mcp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -2416,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "nyxar-providers"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anthropic",
  "anyhow",
@@ -2431,7 +2431,7 @@ dependencies = [
 
 [[package]]
 name = "nyxar-store"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",

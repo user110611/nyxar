@@ -582,21 +582,12 @@ impl Agent {
     async fn run_hooks(&self, event: &str, tool: &str, input: &Value) -> Option<String> {
         let cmds = self.hooks.get(event)?;
         for c in cmds {
-            let mut cmd = if cfg!(windows) {
-                let mut x = tokio::process::Command::new("powershell");
-                x.args(["-NoProfile", "-NonInteractive", "-Command", c]);
-                x
-            } else {
-                let mut x = tokio::process::Command::new("sh");
-                x.args(["-c", c]);
-                x
-            };
+            let mut cmd = tools::shell(c);
             cmd.current_dir(&self.cwd)
                 .env("NYXAR_EVENT", event)
                 .env("NYXAR_TOOL", tool)
-                .env("NYXAR_INPUT", input.to_string())
-                .kill_on_drop(true);
-            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await
+                .env("NYXAR_INPUT", input.to_string());
+            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(60), tools::output(cmd)).await
                 && event == "pre_tool"
                 && !out.status.success()
             {

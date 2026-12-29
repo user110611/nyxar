@@ -328,7 +328,17 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     let mut stdout = std::io::stdout();
     let mut code = 0;
     let mut finished = std::collections::HashSet::new();
-    while let Some(ev) = rx.recv().await {
+    loop {
+        let ev = tokio::select! {
+            ev = rx.recv() => ev,
+            // Stopped from here, so that the command it runs stops too.
+            _ = tokio::signal::ctrl_c() => {
+                run.abort();
+                let _ = run.await;
+                std::process::exit(130);
+            }
+        };
+        let Some(ev) = ev else { break };
         match ev {
             AgentEvent::Text(t) => {
                 if json_out {

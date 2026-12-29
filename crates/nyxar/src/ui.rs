@@ -567,11 +567,15 @@ fn team_lines(app: &App, mates: &[MateState], w: usize, out: &mut Vec<Line<'stat
                 put(format!(" · {} {}", files.len(), plural(files.len(), ["file", "files"], ["файл", "файла", "файлов"])), th.dim());
             }
         }
-        for s in stats {
-            put(format!(" · {s}"), th.faint());
-        }
         if !working && !app.expand && m.done == Some(true) {
-            put(" · ctrl+o".into(), th.faint());
+            stats.push("ctrl+o".into());
+        }
+        // Half a number says nothing: what does not fit is left out.
+        for s in stats.into_iter().map(|s| format!(" · {s}")) {
+            if s.width() <= room {
+                room -= s.width();
+                row.push(Span::styled(s, th.faint()));
+            }
         }
         out.push(Line::from(row));
 
@@ -1078,6 +1082,7 @@ mod tests {
                 }
                 assert_eq!(text.contains("All good."), expand, "{text}");
             }
+            assert!(!text.contains("……") && !text.contains("k…"), "{text}");
         }
     }
 

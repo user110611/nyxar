@@ -402,20 +402,67 @@ pub fn grep(input: &Value, cwd: &Path) -> Result<ToolOutput> {
     Ok(ToolOutput::ok(body, format!("{n} matches in {files} files")))
 }
 
+/// `CREATE_NO_WINDOW`: a console of its own that nobody sees.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// A shell with the command in it. On Windows it gets its own hidden console:
+/// PowerShell draws progress bars right into the console it runs in, over
+/// whatever nyxar shows there. The bars are off as well, they slow downloads
+/// down, and the output is UTF-8 instead of the code page of the system.
+pub(crate) fn shell(command: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    let mut c = {
+        let mut c = tokio::process::Command::new("powershell");
+        let setup = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false";
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &format!("{setup}\n{command}")]).creation_flags(NO_WINDOW);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut c = {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", command]);
+        c
+    };
+    c.kill_on_drop(true).stdin(std::process::Stdio::null());
+    c
+}
+
+/// Ends everything a shell has started when the wait for it is given up.
+/// Ctrl+c in the terminal does not get to a hidden console.
+struct Tree(Option<u32>);
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let Some(_id) = self.0 else { return };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &_id.to_string()]).creation_flags(NO_WINDOW).output();
+        }
+    }
+}
+
+/// Runs a command to its end and collects what it prints.
+pub(crate) async fn output(mut cmd: tokio::process::Command) -> std::io::Result<std::process::Output> {
+    let child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    let id = child.id();
+    let done = child.wait_with_output();
+    tokio::pin!(done);
+    // Declared last to be dropped first, while the shell is still there to
+    // lead to its children.
+    let mut tree = Tree(id);
+    let out = done.as_mut().await;
+    tree.0 = None;
+    out
+}
+
 pub async fn bash(input: &Value, cwd: &Path) -> Result<ToolOutput> {
     let a: BashIn = parse(input)?;
     let timeout = Duration::from_secs(a.timeout_secs.unwrap_or(120).clamp(1, 600));
-    let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &a.command]);
-        c
-    } else {
-        let mut c = tokio::process::Command::new("sh");
-        c.args(["-c", &a.command]);
-        c
-    };
-    cmd.current_dir(cwd).kill_on_drop(true).stdin(std::process::Stdio::null());
-    let out = match tokio::time::timeout(timeout, cmd.output()).await {
+    let mut cmd = shell(&a.command);
+    cmd.current_dir(cwd);
+    let out = match tokio::time::timeout(timeout, output(cmd)).await {
         Ok(r) => r.context("could not start the shell")?,
         Err(_) => return Ok(ToolOutput::err(format!("Command timed out after {}s", timeout.as_secs()))),
     };
@@ -505,6 +552,40 @@ mod tests {
         let r = read_file(&json!({"path": "a.txt"}), &dir).unwrap();
         assert!(r.content.contains("2\tY"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_command_has_its_own_console_and_speaks_utf8() {
+        let run = async |c: &str| bash(&json!({"command": c}), Path::new(".")).await.unwrap();
+        let r = run("Write-Progress -Activity 'Чтение' -Status 'идет'; cmd /c echo Привет; \"$ProgressPreference\"").await;
+        assert_eq!(r.content, "Exit code: 0\nПривет\r\nSilentlyContinue");
+        let r = run("Get-Item Q:\\нет").await;
+        assert!(r.is_error && r.content.contains("Q:\\нет") && !r.content.contains('\u{fffd}'), "{}", r.content);
+        assert_eq!(run("exit 7").await.summary, "Exit code 7");
+        // The console window is not the one the tests run in.
+        let sign = "Add-Type -Name K -Namespace N -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint GetConsoleProcessList(uint[] l, uint n);'; $l = New-Object uint32[] 64; $n = [N.K]::GetConsoleProcessList($l, 64); $l[0..($n-1)] -contains ";
+        assert!(run(&format!("{sign}{}", std::process::id())).await.content.ends_with("False"));
+    }
+
+    /// What a command has started goes with it when it is given up.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn giving_up_ends_the_children_too() {
+        let file = std::env::temp_dir().join(format!("nyxar-tree-{}.txt", std::process::id()));
+        let start = format!("powershell -NoProfile -Command \"Set-Content '{}' $PID; Start-Sleep 60\"", file.display());
+        let input = json!({"command": start});
+        let mut job = Box::pin(bash(&input, Path::new(".")));
+        let id = loop {
+            assert!(tokio::time::timeout(Duration::from_millis(100), &mut job).await.is_err());
+            if let Some(id) = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+                break id;
+            }
+        };
+        drop(job);
+        std::fs::remove_file(&file).ok();
+        let list = std::process::Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {id}")]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&list.stdout).contains(&id.to_string()));
     }
 
     #[test]
