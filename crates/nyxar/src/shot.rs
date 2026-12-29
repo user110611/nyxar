@@ -512,7 +512,32 @@ async fn shots() -> Vec<(&'static str, String)> {
     app.title = tr("Export to CSV", "Экспорт в CSV").into();
     team(&mut app);
     out.push(("team", render(&mut app, 104, 26)));
+
+    // 7. A side chat while the work goes on.
+    let mut app = demo_app();
+    btw(&mut app);
+    out.push(("btw", render(&mut app, 124, 30)));
     out
+}
+
+fn btw(app: &mut App) {
+    chat(app);
+    app.entries.pop();
+    app.todos = serde_json::from_value(json!([
+        {"content": tr("Fix the loop", "Исправить цикл"), "status": "completed"},
+        {"content": tr("Check the other lexers", "Проверить остальные лексеры"), "status": "in_progress"}
+    ]))
+    .unwrap();
+    app.running = Some(tokio::spawn(std::future::pending::<()>()));
+    app.pet.pose(Mood::Work, 0);
+    let read = Entry::Tool { id: "1".into(), name: "read_file".into(), summary: "src/lexer.rs".into(), done: Some((true, "Read 184 lines".into())), diff: None };
+    let first = tr(
+        "`len()` counts bytes, and the loop stopped one short of the end. With a newline at the end nobody noticed.",
+        "`len()` считает байты, и цикл не доходил до конца на один. С переводом строки в конце этого никто не замечал.",
+    );
+    app.stage_aside(tr("why did it break only without a newline?", "а почему ломалось только без перевода строки?"), vec![read, Entry::Assistant(first.into())]);
+    let second = tr("No, `Token` stays as it is. Only **`tokens()`** changes.", "Нет, `Token` остается прежним. Меняется только **`tokens()`**.");
+    app.stage_aside(tr("does the public API change?", "публичный API меняется?"), vec![Entry::Assistant(second.into())]);
 }
 
 fn team(app: &mut App) {

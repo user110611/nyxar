@@ -119,6 +119,8 @@ pub struct Config {
     pub context_windows: BTreeMap<String, u64>,
     /// The longest answer to ask for in tokens, by the start of the model name.
     pub max_tokens: BTreeMap<String, u64>,
+    /// Dollars per million tokens, [input, output], by the start of the model name.
+    pub prices: BTreeMap<String, [f64; 2]>,
 }
 
 impl Default for Config {
@@ -150,6 +152,7 @@ impl Default for Config {
             hooks: BTreeMap::new(),
             context_windows: BTreeMap::new(),
             max_tokens: BTreeMap::new(),
+            prices: BTreeMap::new(),
         }
     }
 }

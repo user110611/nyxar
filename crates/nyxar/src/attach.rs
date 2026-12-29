@@ -162,6 +162,19 @@ impl Chips {
         self.add(Chip { label, content: Content::Image { number, image } })
     }
 
+    /// Takes over what is attached to a text from another editor.
+    pub fn adopt(&mut self, text: &str, from: &Chips) -> String {
+        let mut taken = std::collections::HashMap::new();
+        let mut one = |c: char| {
+            let Some(chip) = from.get(c) else { return Some(c) };
+            *taken.entry(c).or_insert_with(|| match &chip.content {
+                Content::Text(t) => self.add_text(t.clone()),
+                Content::Image { image, .. } => self.add_image(image.clone()),
+            })
+        };
+        text.chars().filter_map(&mut one).collect()
+    }
+
     fn replace<'a>(&'a self, text: &str, with: impl Fn(&'a Chip) -> Cow<'a, str>) -> String {
         let mut out = String::with_capacity(text.len());
         for c in text.chars() {

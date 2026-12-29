@@ -7,10 +7,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use nyxar_core::{MateState, TEAM_TOOL, context_window};
+use nyxar_core::{AGENTS_TOOL, MateState, TEAM_TOOL, context_window};
 use nyxar_core::diff::{DiffKind, DiffSummary};
 
 use crate::app::{App, Entry, Overlay, PickKind, Update, display_name, team_id};
+use crate::card::Card;
 use crate::i18n::{msg, plural, t, tr};
 use crate::pet;
 use crate::settings::{self, Kind};
@@ -18,36 +19,123 @@ use crate::text::{Join, edge, ellipsize, markdown, tokens, wrap_plain};
 use crate::theme::{SPINNER, logo};
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    let area = f.area();
+    let full = f.area();
+    let [body, status_area] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(full);
+    let (main, side) = split(app, body);
+    app.side.area = side.unwrap_or_default();
+    app.pet.visible = false;
+    if let Some(area) = main {
+        draw_chat(f, app, area);
+    }
+    if let Some(area) = side {
+        draw_side(f, app, area, main);
+    }
+    f.render_widget(Paragraph::new(status_line(app, full.width as usize)), status_area);
+
+    match &app.overlay {
+        Overlay::None => {}
+        // The question belongs to the main chat, and typing goes on in the other.
+        Overlay::Permission(_) => {
+            if let Some(a) = main {
+                draw_permission(f, app, Rect { height: a.height + 1, ..a }.intersection(full));
+            }
+        }
+        Overlay::Picker(_) => draw_picker(f, app, full),
+        Overlay::Login(_) => draw_login(f, app, full),
+        Overlay::Text { .. } => draw_text(f, app, full),
+        Overlay::Settings(_) => draw_settings(f, app, full),
+    }
+}
+
+/// Where the main chat and the side chat go: next to each other, one below the
+/// other in a narrow window, and in a tiny one only the one with the keys.
+fn split(app: &App, area: Rect) -> (Option<Rect>, Option<Rect>) {
+    if !app.side.open {
+        return (Some(area), None);
+    }
+    let parts = if area.width >= 80 {
+        let side = (area.width * 2 / 5).clamp(38, 80);
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(side)]).split(area)
+    } else if area.height >= 24 {
+        Layout::vertical([Constraint::Min(0), Constraint::Length(area.height / 2)]).split(area)
+    } else if app.side.focus {
+        return (None, Some(area));
+    } else {
+        return (Some(area), None);
+    };
+    (Some(parts[0]), Some(parts[1]))
+}
+
+fn draw_side(f: &mut Frame, app: &mut App, area: Rect, main: Option<Rect>) {
+    let th = app.theme;
+    let line = th.s(th.border);
+    let beside = main.is_some_and(|m| m.x < area.x);
+    let block = Block::default().borders(if beside { Borders::LEFT } else { Borders::NONE }).border_style(line);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+
+    let (hint, style) = match app.overlay {
+        Overlay::Permission(_) if app.side.focus => (tr("⚠ nyxar has a question · tab", "⚠ nyxar спрашивает · tab"), th.warn()),
+        _ if app.side.focus => (tr("tab: main chat · esc: close", "tab: главный чат · esc: закрыть"), th.faint()),
+        _ => (tr("tab: over here", "tab: перейти сюда"), th.faint()),
+    };
+    let hint = ellipsize(hint, (head.width as usize).saturating_sub(8));
+    let gap = (head.width as usize).saturating_sub(hint.width() + 7);
+    let mut spans = vec![Span::raw(" ")];
+    spans.extend(if app.side.focus { th.gradient("btw") } else { vec![Span::styled("btw", th.dim())] });
+    spans.extend([Span::styled(format!(" {} ", "─".repeat(gap)), line), Span::styled(hint, style)]);
+    f.render_widget(Paragraph::new(Line::from(spans)), head);
+
+    app.swap_side();
+    draw_chat(f, app, rest);
+    if app.entries.is_empty() {
+        let lines = wrap_plain(App::side_hint(), th.faint(), (rest.width as usize).saturating_sub(4), vec![Span::raw("  ")], vec![Span::raw("  ")]);
+        let place = Rect { y: rest.y + 1, height: rest.height.saturating_sub(5), ..rest };
+        f.render_widget(Paragraph::new(lines), place.intersection(rest));
+    }
+    app.swap_side();
+}
+
+/// One chat: what was said, the busy line and the prompt.
+fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
     let th = app.theme;
     let width = area.width as usize;
+    let here = app.side.here;
+    let focus = app.side.focus == here;
 
     // Yux sits to the right of the prompt if there is room.
-    app.pet.visible = app.cfg.pet && area.width >= 76 && area.height >= 14;
-    let pet_w = if app.pet.visible { pet::W as u16 + 1 } else { 0 };
+    let min_w = if app.side.open { 60 } else { 76 };
+    let with_pet = app.cfg.pet && !here && area.width >= min_w && area.height >= 13;
+    if !here {
+        app.pet.visible = with_pet;
+    }
+    let pet_w = if with_pet { pet::W as u16 + 1 } else { 0 };
 
     // Input box height grows with the text, up to 10 rows.
     let inner_w = width.saturating_sub(6 + pet_w as usize).max(10);
     let (in_lines, cursor) = app.input.view(inner_w);
     let input_h = (in_lines.len().clamp(1, 10) + 2) as u16;
-    let suggestions = app.suggestions();
+    let suggestions = if focus { app.suggestions() } else { vec![] };
     let sugg_h = suggestions.len().min(8) as u16;
-    let todo_h = if app.is_running() && !app.todos.is_empty() {
+    let todo_h = if !here && app.is_running() && !app.todos.is_empty() {
         if app.expand { app.todos.len().min(8) as u16 } else { 1 }
     } else {
         0
     };
-    let status_h = 1;
     // Yux is one row taller than the prompt, so the row stays free for the bat.
-    let busy_h = if app.is_running() || app.pet.visible { 1 } else { 0 };
+    let busy_h = if app.is_running() || with_pet { 1 } else { 0 };
 
-    let [chat_area, todo_area, busy_area, input_area, sugg_area, status_area] = Layout::vertical([
+    let card_h = lay_out_card(app, width).min((area.height as usize * 2 / 5).clamp(3, 18)) as u16;
+    let card_h = if card_h > 0 { card_h + 2 } else { 0 };
+
+    let [chat_area, card_area, todo_area, busy_area, input_area, sugg_area] = Layout::vertical([
         Constraint::Min(3),
+        Constraint::Length(card_h),
         Constraint::Length(todo_h),
         Constraint::Length(busy_h),
         Constraint::Length(input_h),
         Constraint::Length(sugg_h),
-        Constraint::Length(status_h),
     ])
     .areas(area);
     let input_area = Rect { width: input_area.width - pet_w, ..input_area };
@@ -56,9 +144,17 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let pet_area = Rect { x: input_area.right() + 1, y: input_area.bottom().saturating_sub(pet_h), width: pet_w.saturating_sub(1), height: pet_h };
 
     // ----- transcript -----
+    // Away from the end, the text on screen stays where it is, whatever is
+    // added, unfolded or wrapped anew.
+    let top = app.cache.locate(app.cache.total().saturating_sub(app.height + app.scroll));
+    let had = app.cache.total() > 0;
     let total = lay_out(app, chat_area.width as usize);
     let h = chat_area.height as usize;
-    app.scroll += app.sel.grown(total, chat_area.width as usize, app.expand);
+    app.height = h;
+    app.sel.laid_out(total, chat_area.width as usize, app.expand);
+    if had && (app.scroll > 0 || app.sel.is_held()) {
+        app.scroll = total.saturating_sub(h + app.cache.position(top));
+    }
     app.scroll = app.scroll.min(total.saturating_sub(h));
     let start = total.saturating_sub(h + app.scroll);
     let visible = app.cache.slice(start, h);
@@ -85,6 +181,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let r = Rect { x: chat_area.right().saturating_sub(w + 1), y: chat_area.bottom().saturating_sub(1), width: w, height: 1 };
         f.render_widget(Paragraph::new(Span::styled(label, th.selected())), r);
     }
+
+    draw_card(f, app, card_area);
 
     // ----- todos -----
     if todo_h > 0 {
@@ -148,9 +246,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 
     // ----- input -----
-    let border_style = if app.status.mode == nyxar_core::PermissionMode::Plan { th.s(th.dim) } else { th.s(th.border) };
+    let border_style = if !focus {
+        th.faint()
+    } else if app.status.mode == nyxar_core::PermissionMode::Plan { th.s(th.dim) } else { th.s(th.border) };
     let mut block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(border_style);
-    if app.clip_image {
+    if app.clip_image && focus {
         let hint = tr(" ▣ alt+v: attach the image you copied ", " ▣ alt+v: прикрепить скопированную картинку ");
         block = block.title_bottom(Line::from(Span::styled(hint, th.text())).right_aligned());
     } else if in_lines.len() > 10 {
@@ -163,7 +263,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Update::Loading(v, percent) => format!(" ↑ nyxar {v} · {percent}% "),
         Update::Installed(v) => format!(" ↑ nyxar {v} · /update {} ", tr("restarts", "перезапустит")),
     };
-    if !update.is_empty() {
+    if !update.is_empty() && !here {
         let style = if matches!(app.update, Update::Loading(..)) { th.text() } else { th.ok() };
         block = block.title_top(Line::from(Span::styled(update, style)).right_aligned());
     }
@@ -172,10 +272,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let scroll_rows = cursor.0.saturating_sub((inner.height as usize).saturating_sub(1));
     let mut rows: Vec<Line> = Vec::new();
     if app.input.is_empty() {
-        rows.push(Line::from(vec![Span::styled("› ", th.bold()), Span::styled(t("Ask nyxar anything · / commands · @ files · ! shell"), th.faint())]));
+        let ask = match () {
+            _ if here => tr("Ask on the side", "Спросить сбоку"),
+            _ if !focus => tr("tab: over here", "tab: перейти сюда"),
+            _ => t("Ask nyxar anything · / commands · @ files · ! shell"),
+        };
+        rows.push(Line::from(vec![Span::styled("› ", if focus { th.bold() } else { th.faint() }), Span::styled(ask, th.faint())]));
     } else {
         let text = app.input.text();
-        let shell = text.starts_with('!');
+        let shell = text.starts_with('!') && !here;
         for (i, l) in in_lines.iter().enumerate().skip(scroll_rows).take(inner.height as usize) {
             let prefix = if i == 0 { if shell { "! " } else { "› " } } else { "  " };
             let mut spans = vec![Span::styled(prefix, th.bold())];
@@ -184,15 +289,17 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
     }
     f.render_widget(Paragraph::new(rows), inner);
-    if matches!(app.overlay, Overlay::None) {
+    if focus && matches!(app.overlay, Overlay::None) {
         f.set_cursor_position(Position {
             x: inner.x + 2 + cursor.1 as u16,
             y: inner.y + (cursor.0 - scroll_rows) as u16,
         });
     }
 
-    app.pet.area = pet_area;
-    if app.pet.visible {
+    if !here {
+        app.pet.area = pet_area;
+    }
+    if with_pet {
         f.render_widget(Paragraph::new(app.pet.frame().lines(&th)), pet_area);
     }
 
@@ -218,18 +325,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Paragraph::new(lines), sugg_area);
     }
 
-    // ----- status line -----
-    f.render_widget(Paragraph::new(status_line(app, width)), status_area);
-
-    // ----- overlays -----
-    match &app.overlay {
-        Overlay::None => {}
-        Overlay::Permission(_) => draw_permission(f, app, area),
-        Overlay::Picker(_) => draw_picker(f, app, area),
-        Overlay::Login(_) => draw_login(f, app, area),
-        Overlay::Text { .. } => draw_text(f, app, area),
-        Overlay::Settings(_) => draw_settings(f, app, area),
-    }
 }
 
 fn status_line(app: &App, width: usize) -> Line<'static> {
@@ -281,6 +376,71 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     Line::from(v)
 }
 
+/// Lays out the window of a command. Returns how many lines it has.
+fn lay_out_card(app: &mut App, width: usize) -> usize {
+    let Some(mut card) = app.card.take() else { return 0 };
+    let expand = std::mem::replace(&mut app.expand, true);
+    std::mem::swap(&mut app.entries, &mut card.entries);
+    std::mem::swap(&mut app.cache, &mut card.cache);
+    let total = lay_out(app, width.saturating_sub(2));
+    std::mem::swap(&mut app.entries, &mut card.entries);
+    std::mem::swap(&mut app.cache, &mut card.cache);
+    app.expand = expand;
+    let n = total - card_top(&card, total);
+    app.card = Some(card);
+    n.max(1)
+}
+
+/// The lines at the top that the title of the window says already.
+fn card_top(card: &Card, total: usize) -> usize {
+    let skip = match card.entries.first() {
+        Some(Entry::Shell { .. }) if card.title.starts_with('!') => 2,
+        Some(Entry::Notice(_) | Entry::Success(_)) => 0,
+        _ => 1,
+    };
+    skip.min(total)
+}
+
+fn draw_card(f: &mut Frame, app: &mut App, area: Rect) {
+    let th = app.theme;
+    let tick = app.tick;
+    let Some(card) = &mut app.card else { return };
+    card.area = area;
+    let (mark, style) = match card.entries.last() {
+        _ if card.is_busy() => (SPINNER[tick as usize % SPINNER.len()], th.bold()),
+        Some(Entry::Error(_) | Entry::Shell { output: Some((false, _)), .. }) => ("✗", th.err()),
+        Some(Entry::Warning(_)) => ("⚠", th.warn()),
+        Some(Entry::Success(_) | Entry::Shell { .. }) => ("✓", th.ok()),
+        _ => ("※", th.dim()),
+    };
+    let title = ellipsize(&card.title.replace(['\n', '\t'], " "), (area.width as usize).saturating_sub(8));
+    let title = Line::from(vec![Span::styled(format!(" {mark} "), style), Span::styled(format!("{title} "), th.bold())]);
+    let total = card.cache.total();
+    let top = card_top(card, total);
+    let h = area.height.saturating_sub(2) as usize;
+    card.cut = total - top > h;
+    card.scroll = card.scroll.min((total - top).saturating_sub(h));
+    let mut hint = tr("esc: close", "esc: закрыть").to_string();
+    if card.cut {
+        let (from, to) = (card.scroll + 1, card.scroll + h);
+        hint = format!("{from}–{to} / {} · {} · {hint}", total - top, tr("pgup/pgdn: scroll", "pgup/pgdn: листать"));
+    }
+    let hint = ellipsize(&hint, (area.width as usize).saturating_sub(6));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(th.s(th.dim))
+        .title(title)
+        .title_bottom(Line::from(Span::styled(format!(" {hint} "), th.faint())).right_aligned());
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let mut lines = card.cache.slice(top + card.scroll, h);
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(format!("  {}", tr("(no output)", "(вывода нет)")), th.faint())));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 /// The transcript as lines, entry by entry, each with a key for what it shows.
 #[derive(Default)]
 pub struct Cache(Vec<(u64, Vec<Line<'static>>)>);
@@ -299,6 +459,16 @@ impl Cache {
 
     pub fn entry(&self, i: usize) -> &[Line<'static>] {
         self.0.get(i).map_or(&[], |(_, lines)| lines)
+    }
+
+    pub fn total(&self) -> usize {
+        self.0.iter().map(|(_, lines)| lines.len()).sum()
+    }
+
+    /// The line that `locate` found, after entries may have changed.
+    fn position(&self, (entry, line): (usize, usize)) -> usize {
+        let before: usize = self.0.iter().take(entry).map(|(_, lines)| lines.len()).sum();
+        before + self.0.get(entry).map_or(0, |(_, lines)| line.min(lines.len().saturating_sub(1)))
     }
 
     /// `n` lines from line `start` on.
@@ -333,7 +503,7 @@ fn lay_out(app: &mut App, width: usize) -> usize {
             None => cache.0.push((key, entry_lines(app, e, i == last, width))),
         }
     }
-    let total = cache.0.iter().map(|(_, l)| l.len()).sum();
+    let total = cache.total();
     app.cache = cache;
     total
 }
@@ -516,8 +686,9 @@ fn team_lines(app: &App, mates: &[MateState], w: usize, out: &mut Vec<Line<'stat
     let working = mates.iter().any(|m| m.done.is_none());
     let all_failed = mates.iter().all(|m| m.done == Some(false));
     let (dot, state) = if working { (spinner, th.bold()) } else { ("●", if all_failed { th.err() } else { th.ok() }) };
+    let title = display_name(if mates.iter().any(|m| m.sub) { AGENTS_TOOL } else { TEAM_TOOL });
     out.push(Line::raw(""));
-    out.push(Line::from(vec![Span::styled(format!("{dot} "), state), edge(Join::New), Span::styled(display_name(TEAM_TOOL), th.bold())]));
+    out.push(Line::from(vec![Span::styled(format!("{dot} "), state), edge(Join::New), Span::styled(title, th.bold())]));
     let name_w = mates.iter().map(|m| m.name.width()).max().unwrap_or(0).min(w / 2);
     for m in mates {
         let (mark, style) = match m.done {
@@ -741,14 +912,15 @@ fn draw_permission(f: &mut Frame, full: &mut App, area: Rect) {
     lines.push(Line::raw(""));
     let opts = [t("Allow once"), t("Allow for this session"), t("Deny and tell nyxar what to do instead")];
     for (i, o) in opts.iter().enumerate() {
-        let sel = i == p.sel;
+        let sel = i == p.sel && !app.side.focus;
         let style = if sel { th.selected() } else { th.text() };
         lines.push(Line::from(vec![Span::styled(if sel { " ▸ " } else { "   " }, th.bold()), Span::styled(format!(" {}. {o} ", i + 1), style)]));
     }
     if let Some(note) = &p.note {
         lines.push(Line::from(vec![Span::styled("   › ", th.bold()), Span::styled(format!("{note}▏"), th.text())]));
     } else {
-        lines.push(Line::from(Span::styled(format!("   {}", t("↑↓ select · enter confirm · esc deny")), th.faint())));
+        let hint = if app.side.focus { tr("tab: answer the question", "tab: ответить на вопрос") } else { t("↑↓ select · enter confirm · esc deny") };
+        lines.push(Line::from(Span::styled(format!("   {hint}"), th.faint())));
     }
     f.render_widget(Paragraph::new(lines), inner);
     if let Overlay::Permission(p) = &mut full.overlay {
@@ -869,7 +1041,8 @@ fn draw_login(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_text(f: &mut Frame, app: &App, area: Rect) {
+fn draw_text(f: &mut Frame, full: &mut App, area: Rect) {
+    let app = &*full;
     let Overlay::Text { title, body, scroll } = &app.overlay else { return };
     let th = app.theme;
     let r = centered(area, 100, area.height.saturating_sub(4));
@@ -877,19 +1050,29 @@ fn draw_text(f: &mut Frame, app: &App, area: Rect) {
     let block = panel(app, title);
     let inner = block.inner(r);
     f.render_widget(block, r);
-    let lines: Vec<Line> = body
-        .lines()
-        .map(|l| match (th.marked(l), l.char_indices().nth(1)) {
-            (Some(sign), Some((i, _))) => Line::from(vec![Span::styled(l[..i].to_string(), sign), Span::styled(l[i..].to_string(), th.text())]),
-            _ => Line::from(Span::styled(l.to_string(), th.text())),
-        })
-        .collect();
+    let iw = inner.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    for l in body.lines() {
+        // Columns stay as they are; what is too long goes on below.
+        let mut rows = if l.width() <= iw { vec![l.to_string()] } else { hard_wrap(l, iw.max(2)) }.into_iter();
+        let first = rows.next().unwrap_or_default();
+        lines.push(match (th.marked(&first), first.char_indices().nth(1)) {
+            (Some(sign), Some((i, _))) => Line::from(vec![Span::styled(first[..i].to_string(), sign), Span::styled(first[i..].to_string(), th.text())]),
+            _ => Line::from(Span::styled(first, th.text())),
+        });
+        lines.extend(rows.map(|r| Line::from(Span::styled(r, th.text()))));
+    }
     let h = inner.height.saturating_sub(1) as usize;
     let s = (*scroll).min(lines.len().saturating_sub(h));
+    let pos = if lines.len() > h { format!("{}–{} / {} · ", s + 1, s + h, lines.len()) } else { String::new() };
     let visible: Vec<Line> = lines.into_iter().skip(s).take(h).collect();
     f.render_widget(Paragraph::new(visible), inner);
     let hint = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner };
-    f.render_widget(Paragraph::new(Span::styled(tr("↑↓ scroll · esc close", "↑↓ листать · esc закрыть"), th.faint())), hint);
+    f.render_widget(Paragraph::new(Span::styled(format!("{pos}{}", tr("↑↓ scroll · esc close", "↑↓ листать · esc закрыть")), th.faint())), hint);
+    // Scrolling back then starts from what is seen, not from beyond the end.
+    if let Overlay::Text { scroll, .. } = &mut full.overlay {
+        *scroll = s;
+    }
 }
 
 fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
@@ -1052,6 +1235,73 @@ mod tests {
         same(&mut app);
         app.entries.truncate(1);
         same(&mut app);
+    }
+
+    #[tokio::test]
+    async fn scrolling_up_holds_still_while_more_is_written() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { provider: "ollama".into(), providers: nyxar_config::builtin_providers(), ..Default::default() };
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        app.entries.push(Entry::Assistant((0..60).map(|i| format!("line{i:02}\n\n")).collect()));
+        let long: String = (0..40).map(|i| format!("{i}\n")).collect();
+        app.entries.push(Entry::Tool { id: "1".into(), name: "write_file".into(), summary: "a.rs".into(), done: Some((true, "ok".into())), diff: Some(nyxar_core::diff::diff("", &long, 1)) });
+        let top = |app: &mut App, w: u16, h: u16| {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            dump(&term).lines().find(|l| l.contains("line")).map(|l| l.trim().to_string())
+        };
+        top(&mut app, 100, 30);
+        app.scroll = 50;
+        let seen = top(&mut app, 100, 30);
+        assert!(seen.is_some());
+        // New text, unfolded changes, another size: the same line stays on top.
+        for i in 0..20 {
+            app.entries.push(Entry::Assistant(format!("more {i}\n\nand more")));
+            assert_eq!(top(&mut app, 100, 30), seen);
+        }
+        app.expand = true;
+        assert_eq!(top(&mut app, 100, 30), seen);
+        app.expand = false;
+        assert_eq!(top(&mut app, 70, 24), seen);
+        // At the end it follows.
+        app.scroll = 0;
+        app.entries.push(Entry::Assistant("the last".into()));
+        top(&mut app, 100, 30);
+        assert_eq!(app.scroll, 0);
+    }
+
+    #[tokio::test]
+    async fn the_task_list_scrolls_back_at_once_and_stays_current() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { provider: "ollama".into(), providers: nyxar_config::builtin_providers(), ..Default::default() };
+        let mut app = App::new(cfg, store, std::env::temp_dir(), tx);
+        let list = |n: usize| (0..n).map(|i| nyxar_core::tools::Todo { content: format!("task{i:02} {}", "long ".repeat(30)), status: "pending".into() }).collect::<Vec<_>>();
+        app.todos = list(30);
+        let screen = |app: &mut App| {
+            let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            dump(&term)
+        };
+        let key = |code, m| Event::Key(KeyEvent::new(code, m));
+        app.on_event(key(KeyCode::Char('t'), KeyModifiers::CONTROL)).await;
+        assert!(screen(&mut app).contains("task00"));
+        for _ in 0..30 {
+            app.on_event(key(KeyCode::PageDown, KeyModifiers::NONE)).await;
+            screen(&mut app);
+        }
+        let end = screen(&mut app);
+        assert!(end.contains("task29"), "{end}");
+        app.on_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+        assert_ne!(screen(&mut app), end);
+        app.on_event(key(KeyCode::End, KeyModifiers::NONE)).await;
+        app.on_agent(nyxar_core::AgentEvent::Todos(list(31)));
+        app.on_event(key(KeyCode::End, KeyModifiers::NONE)).await;
+        assert!(screen(&mut app).contains("task30"));
+        app.on_event(key(KeyCode::Char('t'), KeyModifiers::CONTROL)).await;
+        assert!(matches!(app.overlay, Overlay::None));
     }
 
     #[tokio::test]

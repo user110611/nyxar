@@ -2,6 +2,7 @@
 
 mod app;
 mod attach;
+mod card;
 mod clip;
 mod code;
 mod commands;
@@ -15,6 +16,7 @@ mod keys;
 mod pet;
 mod select;
 mod settings;
+mod side;
 mod text;
 mod theme;
 mod ui;
@@ -251,7 +253,7 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
                 }
                 _ = tick.tick() => {
                     dirty = app.on_tick();
-                    if app.is_running() || matches!(&app.overlay, app::Overlay::Picker(p) if p.loading > 0) {
+                    if app.is_running() || app.side_is_busy() || app.card_is_busy() || matches!(&app.overlay, app::Overlay::Picker(p) if p.loading > 0) {
                         app.tick = app.tick.wrapping_add(1);
                         dirty = true;
                     }
@@ -297,6 +299,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     agent.budget_usd = cfg.budget_usd;
     agent.temperature = cfg.temperature;
     nyxar_core::set_limits(&cfg.context_windows, &cfg.max_tokens);
+    nyxar_core::set_prices(&cfg.prices);
 
     let mut session = None;
     if cont && let Some(s) = store.latest_in(&cwd.display().to_string())? {

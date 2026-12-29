@@ -108,15 +108,6 @@ pub fn builtin_tools() -> Vec<ToolDef> {
                 }, "required": ["content", "status"], "additionalProperties": false}}
             }, "required": ["todos"], "additionalProperties": false}),
         },
-        ToolDef {
-            name: "task",
-            kind: ToolKind::Read,
-            description: "Hand a self-contained research task to a sub-agent with read-only tools. It returns a report. Use it to search widely without filling your own context.",
-            schema: json!({"type": "object", "properties": {
-                "description": {"type": "string", "description": "Three to five words"},
-                "prompt": {"type": "string", "description": "Everything the sub-agent needs to know"}
-            }, "required": ["description", "prompt"], "additionalProperties": false}),
-        },
     ]
 }
 
@@ -166,9 +157,8 @@ pub fn call_summary(name: &str, input: &Value, cwd: &Path) -> String {
         "grep" => format!("\"{}\"", s("pattern")),
         "bash" => s("command").to_string(),
         "web_fetch" => s("url").to_string(),
-        "task" => s("description").to_string(),
-        crate::team::TEAM_TOOL => {
-            let names: Vec<&str> = input["tasks"].as_array().into_iter().flatten().filter_map(|t| t["member"].as_str()).collect();
+        crate::team::TEAM_TOOL | crate::team::AGENTS_TOOL => {
+            let names: Vec<&str> = input["tasks"].as_array().into_iter().flatten().filter_map(|t| t["member"].as_str().or(t["name"].as_str())).collect();
             names.join(", ")
         }
         "todo_write" => format!("{} items", input["todos"].as_array().map_or(0, Vec::len)),

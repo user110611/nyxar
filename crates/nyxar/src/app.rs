@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets, mask_key};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
-use nyxar_core::{Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, generate_title, is_limit};
+use nyxar_core::{AGENTS_TOOL, Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, generate_title, is_limit};
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
-    ChatRequest, ChatResponse, ModelInfo, Provider, SharedProvider, StreamEvent, anthropic_models, build_provider, user_text,
+    ChatRequest, ChatResponse, ModelInfo, Provider, SharedProvider, StreamEvent, Usage, anthropic_models, build_provider, user_text,
 };
 use nyxar_store::Store;
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::task::JoinHandle;
 
 use crate::attach::{self, Content, Image};
+use crate::card::Card;
 use crate::clip::{self, Clip};
 use crate::commands::{self, Command};
 use crate::i18n::{self, t, tr};
@@ -32,6 +33,7 @@ use crate::keys::{is_altgr, latin};
 use crate::pet::{Mood, Pet};
 use crate::select::Selection;
 use crate::settings::{self, EFFORTS, Kind};
+use crate::side::Side;
 use crate::theme::Theme;
 use crate::update;
 
@@ -51,7 +53,7 @@ pub enum Entry {
     Warning(String),
     Error(String),
     Shell { command: String, output: Option<(bool, String)> },
-    /// An answer that is not part of the conversation (/btw, /compare).
+    /// An answer that is not part of the conversation (/compare).
     Aside { title: String, body: String },
 }
 
@@ -150,11 +152,13 @@ pub struct SettingsMenu {
 
 pub enum UiMsg {
     Agent(AgentEvent),
+    /// From the side chat, with the number of its question.
+    Side(u64, AgentEvent),
     Models { provider: String, result: Result<Vec<ModelInfo>, String> },
     Title(String),
     LoginTest(String),
     Aside { title: String, body: String },
-    ShellDone { output: String, ok: bool },
+    ShellDone { command: String, output: String, ok: bool },
     Mcp(Arc<McpHub>),
     Doctor(String),
     Screenshot(Result<Option<Image>, String>),
@@ -173,6 +177,9 @@ pub enum Update {
     /// On disk; a restart brings it up.
     Installed(String),
 }
+
+/// The title of the task list.
+const TODOS: &str = "Todos";
 
 /// How often an open nyxar looks for a new version.
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
@@ -250,6 +257,9 @@ pub struct App {
     pub cwd: PathBuf,
     pub branch: Option<String>,
     pub agent: Arc<Mutex<Agent>>,
+    /// The provider of the active model, also for use while the agent works.
+    pub provider: SharedProvider,
+    pub side: Side,
     pub session_id: Option<String>,
     pub title: String,
     pub entries: Vec<Entry>,
@@ -266,13 +276,18 @@ pub struct App {
     /// Lines of the transcript that need not be laid out again.
     pub cache: crate::ui::Cache,
     pub sel: Selection,
+    /// What the last command said.
+    pub card: Option<Card>,
     /// Provider and model to try when the active one fails.
-    fallback: Option<(SharedProvider, String)>,
+    pub fallback: Option<(SharedProvider, String)>,
     /// The config file as it was when it was opened in an editor.
     opened: Option<(std::time::SystemTime, Config)>,
     /// When the request goes out again after a limit.
     pub waiting: Option<Instant>,
+    /// Lines between the end of the transcript and the last one on screen.
     pub scroll: usize,
+    /// Rows the transcript was last drawn in.
+    pub height: usize,
     pub expand: bool,
     pub status: Status,
     pub queue: VecDeque<String>,
@@ -291,7 +306,7 @@ pub struct App {
     pub clip_image: bool,
     clip_seen: Option<u32>,
     /// The turn in progress carries images.
-    sent_images: bool,
+    pub sent_images: bool,
     pub update: Update,
     /// When to look for a new version; never, unless set.
     pub next_check: Option<Instant>,
@@ -383,8 +398,8 @@ pub fn display_name(tool: &str) -> String {
         "bash" => "Bash".into(),
         "web_fetch" => "Fetch".into(),
         "todo_write" => "Todos".into(),
-        "task" => "Task".into(),
         TEAM_TOOL => "Team".into(),
+        AGENTS_TOOL => "Agents".into(),
         other => match other.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
             Some((s, n)) => format!("{s} · {n}"),
             None => other.into(),
@@ -397,6 +412,7 @@ impl App {
         i18n::set_language(&cfg.language);
         let theme = Theme::of(&cfg);
         nyxar_core::set_limits(&cfg.context_windows, &cfg.max_tokens);
+        nyxar_core::set_prices(&cfg.prices);
         let mut notice = None;
         let provider = match make_provider(&cfg, &cfg.provider) {
             Ok(p) => p,
@@ -405,7 +421,7 @@ impl App {
                 Arc::new(NoProvider(format!("{e}"))) as SharedProvider
             }
         };
-        let mut agent = Agent::new(provider, &cfg.provider, &cfg.model, cwd.clone());
+        let mut agent = Agent::new(provider.clone(), &cfg.provider, &cfg.model, cwd.clone());
         agent.effort = cfg.effort.clone();
         let mode = PermissionMode::parse(&cfg.permission_mode);
         agent.mode.set(mode);
@@ -437,6 +453,8 @@ impl App {
             store,
             agent_mode: agent.mode.clone(),
             agent: Arc::new(Mutex::new(agent)),
+            provider,
+            side: Side::default(),
             session_id: None,
             title: String::new(),
             entries: vec![Entry::Banner],
@@ -452,8 +470,10 @@ impl App {
             pet: Pet::new(),
             cache: Default::default(),
             sel: Default::default(),
+            card: None,
             waiting: None,
             scroll: 0,
+            height: 0,
             expand: false,
             status,
             queue: VecDeque::new(),
@@ -594,6 +614,10 @@ impl App {
         self.cfg.hooks = new.hooks.clone();
         self.cfg.context_windows = new.context_windows.clone();
         self.cfg.max_tokens = new.max_tokens.clone();
+        if self.cfg.prices != new.prices {
+            self.cfg.prices = new.prices.clone();
+            self.reprice();
+        }
         for id in settings::all().into_iter().filter(|id| !id.is_per_model()) {
             let value = id.get(&new);
             if value != id.get(&old)
@@ -625,13 +649,11 @@ impl App {
             });
         }
         let mut moved = self.cfg.pet && self.pet.update(self.mood(), Instant::now());
-        moved |= self.sel.expire();
         moved |= self.reread_config();
-        let pull = self.sel.pull();
-        if pull != 0 {
-            self.scroll = self.scroll.saturating_add_signed(pull * 2);
-            moved = true;
-        }
+        moved |= self.pull_selection();
+        self.swap_side();
+        moved |= self.pull_selection();
+        self.swap_side();
         let now = clip::change_count();
         if now != self.clip_seen {
             self.clip_seen = now;
@@ -639,6 +661,13 @@ impl App {
             return moved || had != self.clip_image;
         }
         moved
+    }
+
+    /// Scrolls while a selection is held at the edge.
+    fn pull_selection(&mut self) -> bool {
+        let pull = self.sel.pull();
+        self.scroll = self.scroll.saturating_add_signed(pull * 2);
+        self.sel.expire() || pull != 0
     }
 
     /// Seconds until the request goes out again.
@@ -661,7 +690,7 @@ impl App {
             Mood::Limit
         } else if let Some(tool) = self.streaming_tool.as_deref() {
             tool_mood(tool)
-        } else if let Some(e) = self.entries.iter().rev().take(20).find(|e| busy(e)) {
+        } else if let Some(e) = self.card.iter().flat_map(|c| &c.entries).chain(self.entries.iter().rev().take(20)).find(|e| busy(e)) {
             if let Entry::Tool { name, .. } = e { tool_mood(name) } else { Mood::Work }
         } else if self.is_running() {
             if self.text_open { Mood::Talk } else { Mood::Think }
@@ -715,6 +744,32 @@ impl App {
         if matches!(ev, Event::Key(_) | Event::Paste(_)) {
             self.pet.touch();
         }
+        let to_side = match &ev {
+            Event::Mouse(m) => self.is_for_side(m),
+            _ => self.side_has_keys(),
+        };
+        if to_side {
+            self.swap_side();
+        }
+        self.handle(ev).await;
+        if to_side {
+            self.swap_side();
+        }
+    }
+
+    /// Which chat the mouse is about. A click also gives it the keys.
+    fn is_for_side(&mut self, m: &MouseEvent) -> bool {
+        if !self.side.open || !matches!(self.overlay, Overlay::None | Overlay::Permission(_)) || self.sel.is_held() {
+            return false;
+        }
+        let over = self.side.area.contains((m.column, m.row).into());
+        if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) && !self.pet.is_at(m.column, m.row) {
+            self.side.focus = over;
+        }
+        over || self.other_selection().is_held()
+    }
+
+    async fn handle(&mut self, ev: Event) {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(normalize(k)).await,
             Event::Paste(s) => {
@@ -739,6 +794,7 @@ impl App {
                 }
                 MouseEventKind::Down(MouseButton::Left) if matches!(self.overlay, Overlay::None) => {
                     self.sel.press(m.column, m.row, self.scroll == 0, &self.cache);
+                    self.other_selection().clear();
                 }
                 MouseEventKind::Drag(MouseButton::Left) => self.sel.drag(m.column, m.row, &self.cache),
                 MouseEventKind::Up(MouseButton::Left) if self.sel.is_held() => {
@@ -748,8 +804,8 @@ impl App {
                     }
                     self.copy_selection();
                 }
-                MouseEventKind::ScrollUp => self.wheel(-1),
-                MouseEventKind::ScrollDown => self.wheel(1),
+                MouseEventKind::ScrollUp => self.wheel(-1, (m.column, m.row).into()),
+                MouseEventKind::ScrollDown => self.wheel(1, (m.column, m.row).into()),
                 _ => {}
             },
             _ => {}
@@ -757,10 +813,15 @@ impl App {
     }
 
     /// Scrolls whatever is on top.
-    fn wheel(&mut self, by: isize) {
+    fn wheel(&mut self, by: isize, at: ratatui::layout::Position) {
         let step = |v: usize, n: isize| v.saturating_add_signed(by * n);
         match &mut self.overlay {
             Overlay::Permission(p) => p.scroll = step(p.scroll, 2),
+            Overlay::None if self.card.as_ref().is_some_and(|c| c.area.contains(at)) => {
+                if let Some(c) = &mut self.card {
+                    c.scroll = step(c.scroll, 2);
+                }
+            }
             Overlay::None => {
                 self.sel.scrolled();
                 self.scroll = self.scroll.saturating_add_signed(-by * 3);
@@ -805,6 +866,8 @@ impl App {
                 self.input.clear();
             } else if self.is_running() {
                 self.interrupt();
+            } else if self.side.here {
+                self.close_side();
             } else if self.ctrl_c_at.is_some_and(|t| t.elapsed().as_secs() < 2) {
                 self.quit = true;
             } else {
@@ -843,12 +906,21 @@ impl App {
             KeyCode::Tab if !suggestions.is_empty() => {
                 self.accept_suggestion();
             }
+            KeyCode::Tab if self.side.open => self.side.focus = !self.side.focus,
             KeyCode::BackTab => self.cycle_mode(),
+            KeyCode::Esc if self.card.is_some() && suggestions.is_empty() => self.close_card(),
+            KeyCode::PageUp | KeyCode::PageDown if self.card.as_ref().is_some_and(|c| c.cut) => {
+                if let Some(c) = &mut self.card {
+                    c.scroll = if k.code == KeyCode::PageUp { c.scroll.saturating_sub(5) } else { c.scroll.saturating_add(5) };
+                }
+            }
             KeyCode::Esc => {
                 if self.is_running() {
                     self.interrupt();
                 } else if !suggestions.is_empty() {
                     self.input.clear();
+                } else if self.side.here {
+                    self.close_side();
                 } else if self.input.is_empty() {
                     self.open_rewind();
                 }
@@ -872,20 +944,26 @@ impl App {
             KeyCode::PageUp => self.scroll += 10,
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
             KeyCode::Char('d') if ctrl => {
-                if self.input.is_empty() {
+                if self.input.is_empty() && self.side.here {
+                    self.close_side();
+                } else if self.input.is_empty() {
                     self.quit = true;
                 } else {
                     self.input.delete();
                 }
             }
+            KeyCode::Char('l') if ctrl && self.side.here => self.clear_aside(),
             KeyCode::Char('l') if ctrl => {
+                self.card = None;
                 self.entries.retain(|e| matches!(e, Entry::Banner));
                 self.scroll = 0;
             }
             KeyCode::Char('o') if ctrl => self.expand = !self.expand,
+            // The list belongs to the main prompt.
+            KeyCode::Char('r') if ctrl && self.side.here => {}
             KeyCode::Char('r') if ctrl => self.open_history(),
             KeyCode::Char('t') if ctrl => {
-                self.overlay = Overlay::Text { title: "Todos".into(), body: self.todos_text(), scroll: 0 };
+                self.overlay = Overlay::Text { title: TODOS.into(), body: self.todos_text(), scroll: 0 };
             }
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
@@ -945,6 +1023,9 @@ impl App {
         self.thinking = false;
         self.text_open = false;
         self.streaming_tool = None;
+        if self.side.here {
+            self.end_round();
+        }
         // Queued prompts go back to the editor instead of getting lost.
         if !self.queue.is_empty() {
             let mut waiting: Vec<String> = self.queue.drain(..).collect();
@@ -967,13 +1048,21 @@ impl App {
             Overlay::None => Overlay::None,
             Overlay::Text { title, body, scroll } => match k.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'й') => Overlay::None,
+                KeyCode::Char(c) if ctrl && matches!(latin(c), 't' | 'c') => Overlay::None,
+                KeyCode::Home => Overlay::Text { title, body, scroll: 0 },
+                // Drawing it takes this back to the last page.
+                KeyCode::End => Overlay::Text { title, body, scroll: usize::MAX },
                 KeyCode::Up => Overlay::Text { title, body, scroll: scroll.saturating_sub(1) },
-                KeyCode::Down => Overlay::Text { title, body, scroll: scroll + 1 },
+                KeyCode::Down => Overlay::Text { title, body, scroll: scroll.saturating_add(1) },
                 KeyCode::PageUp => Overlay::Text { title, body, scroll: scroll.saturating_sub(10) },
-                KeyCode::PageDown => Overlay::Text { title, body, scroll: scroll + 10 },
+                KeyCode::PageDown => Overlay::Text { title, body, scroll: scroll.saturating_add(10) },
                 _ => Overlay::Text { title, body, scroll },
             },
             Overlay::Settings(m) => return self.on_settings_key(m, k).await,
+            Overlay::Permission(p) if k.code == KeyCode::Tab && self.side.open => {
+                self.side.focus = true;
+                Overlay::Permission(p)
+            }
             Overlay::Permission(mut p) => {
                 if let Some(note) = &mut p.note {
                     match k.code {
@@ -1465,6 +1554,20 @@ impl App {
         Ok(())
     }
 
+    /// Applies the prices, also to what this session has used so far.
+    fn reprice(&mut self) {
+        let Ok(mut a) = self.agent.try_lock() else {
+            nyxar_core::set_prices(&self.cfg.prices);
+            return self.notice(tr("The new price counts from the next turn.", "Новая цена действует со следующего запроса."));
+        };
+        let by = a.reprice(&self.cfg.prices);
+        drop(a);
+        self.status.cost += by;
+        if let Some(id) = &self.session_id {
+            let _ = self.store.add_usage(id, 0, 0, by);
+        }
+    }
+
     fn change_setting(&mut self, id: settings::Id, value: &str) -> Result<()> {
         id.set(&mut self.cfg, value)?;
         match id {
@@ -1476,6 +1579,7 @@ impl App {
             settings::Id::Mode => self.set_mode(PermissionMode::parse(&self.cfg.permission_mode)),
             settings::Id::Effort => self.set_effort(value),
             settings::Id::Answer | settings::Id::Window => nyxar_core::set_limits(&self.cfg.context_windows, &self.cfg.max_tokens),
+            settings::Id::PriceIn | settings::Id::PriceOut => self.reprice(),
             settings::Id::Fallback => self.fallback = make_fallback(&self.cfg),
             // A running turn keeps its own copy; the next one gets the new values.
             _ => {}
@@ -1558,7 +1662,7 @@ impl App {
         };
         let switched = match self.agent.try_lock() {
             Ok(mut a) => {
-                a.provider = provider;
+                a.provider = provider.clone();
                 a.provider_id = provider_id.clone();
                 a.model = model.to_string();
                 true
@@ -1569,6 +1673,7 @@ impl App {
             self.warn("Wait until the current turn ends to switch models.");
             return;
         }
+        self.provider = provider;
         self.status.provider = provider_id.clone();
         self.status.model = model.to_string();
         self.cfg.provider = provider_id.clone();
@@ -1638,6 +1743,7 @@ impl App {
             a.messages = messages.clone();
             a.rebuild_checkpoints();
             a.total_cost = meta.cost_usd;
+            a.spent.clear();
         }
         if !meta.model.is_empty() && meta.provider != "none" && !meta.provider.is_empty() {
             let group = meta.provider.clone();
@@ -1645,6 +1751,7 @@ impl App {
                 self.apply_model(&group, &meta.model, false);
             }
         }
+        self.drop_side();
         self.session_id = Some(id.to_string());
         self.title = meta.title.clone();
         self.status.cost = meta.cost_usd;
@@ -1891,20 +1998,20 @@ impl App {
                     Update::Loading(v, _) if !v.is_empty() => Update::Available(v),
                     _ => Update::None,
                 };
-                self.error(format!("{}: {e}", tr("Update failed", "Не удалось обновить")));
+                self.tell(Entry::Error(format!("{}: {e}", tr("Update failed", "Не удалось обновить"))));
             }
             Ok(Update::None) => {
                 self.update = Update::None;
-                self.success(format!("{} ({}).", tr("This is the latest version", "Это последняя версия"), update::CURRENT));
+                self.tell(Entry::Success(format!("{} ({}).", tr("This is the latest version", "Это последняя версия"), update::CURRENT)));
             }
             // Found in the background, while the user may have been faster.
             Ok(Update::Available(_)) if !matches!(self.update, Update::None | Update::Available(_)) => {}
             Ok(Update::Installed(v)) => {
                 // Nothing the user is in the middle of may get lost.
-                if !self.is_busy() && self.input.is_empty() && matches!(self.overlay, Overlay::None) {
+                if !self.is_busy() && self.input.is_empty() && !self.side.open && matches!(self.overlay, Overlay::None) {
                     self.restart = true;
                 } else {
-                    self.success(format!("nyxar {v}: {}", tr("installed. Enter /update again to restart into it.", "установлено. Введите /update ещё раз, чтобы перезапуститься.")));
+                    self.tell(Entry::Success(format!("nyxar {v}: {}", tr("installed. Enter /update again to restart into it.", "установлено. Введите /update ещё раз, чтобы перезапуститься."))));
                 }
                 self.update = Update::Installed(v);
             }
@@ -1914,7 +2021,7 @@ impl App {
 
     /// Whether a turn, a prompt in the queue or a shell command is under way.
     fn is_busy(&self) -> bool {
-        self.is_running() || !self.queue.is_empty() || self.entries.iter().any(|e| matches!(e, Entry::Shell { output: None, .. }))
+        self.is_running() || self.side_is_busy() || !self.queue.is_empty() || self.shell_is_busy()
     }
 
     /// The arguments that bring up this session as it is.
@@ -1974,6 +2081,9 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
+        if self.side.here {
+            return self.submit_aside(raw).await;
+        }
         let kept = self.input.chips.history_text(&raw);
         if !kept.is_empty() && kept.len() <= HISTORY_CHARS {
             let _ = self.store.push_input(&self.cwd.display().to_string(), &kept);
@@ -1984,34 +2094,39 @@ impl App {
             let (name, args) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
             // Something like /usr/bin is a path.
             if !name.is_empty() && !name.contains(['/', '\\']) {
-                self.command(name, args.trim()).await;
+                self.typed_command(name, args.trim()).await;
                 return;
             }
         }
         if let Some(cmd) = typed.strip_prefix('!') {
             let cmd = self.input.chips.expand(cmd);
-            self.run_shell(cmd.trim().to_string());
+            self.typed_shell(cmd.trim());
             return;
         }
+        self.close_card();
+        self.turn_or_queue(raw);
+    }
+
+    fn turn_or_queue(&mut self, prompt: String) {
         if self.is_running() {
-            self.queue.push_back(raw);
+            self.queue.push_back(prompt);
         } else {
-            self.start_turn(raw);
+            self.start_turn(prompt);
         }
     }
 
-    fn run_shell(&mut self, command: String) {
+    pub fn run_shell(&mut self, command: String) {
         self.pet.calm();
         self.entries.push(Entry::Shell { command: command.clone(), output: None });
         let tx = self.ui_tx.clone();
         let cwd = self.cwd.clone();
         tokio::spawn(async move {
-            let out = nyxar_core::tools::bash(&json!({"command": command}), &cwd).await;
+            let out = nyxar_core::tools::bash(&json!({"command": &command}), &cwd).await;
             let (output, ok) = match out {
                 Ok(o) => (o.content, !o.is_error),
                 Err(e) => (e.to_string(), false),
             };
-            let _ = tx.send(UiMsg::ShellDone { output, ok });
+            let _ = tx.send(UiMsg::ShellDone { command, output, ok });
         });
     }
 
@@ -2092,6 +2207,7 @@ impl App {
     pub fn on_msg(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::Agent(e) => self.on_agent(e),
+            UiMsg::Side(round, e) => self.on_side(round, e),
             UiMsg::Models { provider, result } => {
                 let entry = self.cfg.provider_entry(&provider).cloned();
                 let current = (self.status.provider.clone(), self.status.model.clone());
@@ -2131,21 +2247,10 @@ impl App {
                 Overlay::Picker(p) if p.kind == PickKind::Provider => p.hint = m,
                 _ => self.notice(m),
             },
-            UiMsg::Aside { title, body } => self.entries.push(Entry::Aside { title, body }),
-            UiMsg::ShellDone { output, ok } => {
+            UiMsg::Aside { title, body } => self.tell(Entry::Aside { title, body }),
+            UiMsg::ShellDone { command, output, ok } => {
                 self.pet.play(if ok { Mood::Done } else { Mood::Fail });
-                let command = self
-                    .entries
-                    .iter_mut()
-                    .rev()
-                    .find_map(|e| match e {
-                        Entry::Shell { command, output: o @ None } => {
-                            *o = Some((ok, output.clone()));
-                            Some(command.clone())
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_default();
+                self.shell_done(&command, ok, &output);
                 let short: String = output.chars().take(20_000).collect();
                 self.shell_context.push(format!("<shell command=\"{command}\">\n{short}\n</shell>"));
             }
@@ -2162,6 +2267,11 @@ impl App {
                     a.mcp = hub;
                 }
             }
+            UiMsg::Screenshot(Ok(Some(image))) if self.side_has_keys() => {
+                self.swap_side();
+                self.attach_image(image);
+                self.swap_side();
+            }
             UiMsg::Screenshot(Ok(Some(image))) => self.attach_image(image),
             UiMsg::Screenshot(Ok(None)) => self.notice(tr("No screenshot taken.", "Скриншот не сделан.")),
             UiMsg::Screenshot(Err(e)) => self.error(e),
@@ -2176,7 +2286,7 @@ impl App {
         }
     }
 
-    fn on_agent(&mut self, e: AgentEvent) {
+    pub fn on_agent(&mut self, e: AgentEvent) {
         match e {
             AgentEvent::Text(t) => {
                 self.thinking = false;
@@ -2239,15 +2349,19 @@ impl App {
                 }
             }
             AgentEvent::Usage { turn, cost_usd, total_cost_usd, context_tokens } => {
-                self.status.cost = total_cost_usd;
+                self.status.cost = total_cost_usd + self.side.cost;
                 self.status.context = context_tokens;
-                self.status.tokens_in += turn.input_tokens + turn.cache_read_tokens + turn.cache_write_tokens;
-                self.status.tokens_out += turn.output_tokens;
-                if let Some(id) = &self.session_id {
-                    let _ = self.store.add_usage(id, turn.input_tokens + turn.cache_read_tokens, turn.output_tokens, cost_usd);
+                self.count_usage(&turn, cost_usd);
+            }
+            AgentEvent::Todos(t) => {
+                self.todos = t;
+                let now = self.todos_text();
+                if let Overlay::Text { title, body, .. } = &mut self.overlay
+                    && title == TODOS
+                {
+                    *body = now;
                 }
             }
-            AgentEvent::Todos(t) => self.todos = t,
             AgentEvent::Notice(n) => self.notice(n),
             AgentEvent::Warning(w) => {
                 self.pet.play(Mood::Limit);
@@ -2272,6 +2386,14 @@ impl App {
                 }
             }
             AgentEvent::Done => self.turn_done(),
+        }
+    }
+
+    pub fn count_usage(&mut self, turn: &Usage, cost: f64) {
+        self.status.tokens_in += turn.input_tokens + turn.cache_read_tokens + turn.cache_write_tokens;
+        self.status.tokens_out += turn.output_tokens;
+        if let Some(id) = &self.session_id {
+            let _ = self.store.add_usage(id, turn.input_tokens + turn.cache_read_tokens, turn.output_tokens, cost);
         }
     }
 
@@ -2333,7 +2455,7 @@ impl App {
     // ----- commands ------------------------------------------------------
 
     /// Runs a slash command; `raw_args` may hold attachments.
-    async fn command(&mut self, name: &str, raw_args: &str) {
+    pub async fn command(&mut self, name: &str, raw_args: &str) {
         let busy = self.is_running();
         let args = &*self.input.chips.expand(raw_args);
         match name {
@@ -2389,9 +2511,11 @@ impl App {
                     a.messages.clear();
                     a.checkpoints.clear();
                     a.total_cost = 0.0;
+                    a.spent.clear();
                     a.context_tokens = 0;
                     a.todos.clear();
                 }
+                self.drop_side();
                 self.session_id = None;
                 self.title.clear();
                 self.first_prompt = None;
@@ -2427,25 +2551,11 @@ impl App {
                     })
                 });
             }
-            "btw" => {
-                if args.is_empty() {
-                    return self.warn("Usage: /btw <question>");
-                }
-                let Ok(a) = self.agent.try_lock() else {
-                    return self.warn("Wait until the current turn ends.");
-                };
-                drop(a);
-                let agent = self.agent.clone();
-                let tx = self.ui_tx.clone();
-                let q = args.to_string();
-                self.notice(format!("btw: {q}"));
-                tokio::spawn(async move {
-                    let a = agent.lock().await;
-                    let body = a.side_question(&q).await.unwrap_or_else(|e| format!("Failed: {e}"));
-                    let _ = tx.send(UiMsg::Aside { title: "btw".into(), body });
-                });
-            }
+            "btw" => self.ask_aside(raw_args),
             "compare" => self.compare(args),
+            "agents" if args.is_empty() => self.warn("Usage: /agents <task>"),
+            // What it means stands in the system prompt.
+            "agents" => self.turn_or_queue(format!("/agents {raw_args}")),
             "team" if args.is_empty() => self.open_models(PickKind::Team),
             "team" => {
                 let prompt = format!("/team {raw_args}");
@@ -2459,10 +2569,8 @@ impl App {
                     self.open_models(PickKind::Team);
                     // Keep what was typed.
                     self.input.set(&prompt);
-                } else if busy {
-                    self.queue.push_back(prompt);
                 } else {
-                    self.start_turn(prompt);
+                    self.turn_or_queue(prompt);
                 }
             }
             "cost" => {
@@ -2472,7 +2580,7 @@ impl App {
                     crate::text::tokens(s.tokens_in),
                     crate::text::tokens(s.tokens_out),
                     s.cost,
-                    if nyxar_providers::price_per_mtok(&s.model).is_none() { " (no price known for this model)" } else { "" }
+                    if nyxar_providers::price_per_mtok(&s.model).is_none() { " (no price known for this model: set it in f2)" } else { "" }
                 ));
             }
             "usage" => {
@@ -2491,12 +2599,12 @@ impl App {
                 self.overlay = Overlay::Text { title: "Usage, last 30 days".into(), body, scroll: 0 };
             }
             "yux" => self.pet.play(Mood::Love),
-            "todos" => self.overlay = Overlay::Text { title: "Todos".into(), body: self.todos_text(), scroll: 0 },
+            "todos" => self.overlay = Overlay::Text { title: TODOS.into(), body: self.todos_text(), scroll: 0 },
             "diff" => self.run_shell("git --no-pager diff --stat; git status --short".into()),
-            "commit" => self.start_turn(
+            "commit" => self.turn_or_queue(
                 "Look at the uncommitted changes with git (status and diff), then commit them with a clear, concise message. Do not push.".into(),
             ),
-            "init" => self.start_turn(
+            "init" => self.turn_or_queue(
                 "Study this repository and write a concise NYXAR.md at its root for coding agents: what the project is, how to build, test and run it, the layout of the code, and conventions to follow. Keep it under 80 lines. If one exists, improve it.".into(),
             ),
             "title" | "rename" => {
@@ -2587,6 +2695,7 @@ impl App {
                 });
             }
             "clear" | "cls" => {
+                self.card = None;
                 self.entries.retain(|e| matches!(e, Entry::Banner));
                 self.scroll = 0;
             }
@@ -2596,11 +2705,7 @@ impl App {
                 match custom {
                     Some(tpl) => {
                         let prompt = commands::expand(&tpl, raw_args);
-                        if busy {
-                            self.queue.push_back(prompt);
-                        } else {
-                            self.start_turn(prompt);
-                        }
+                        self.turn_or_queue(prompt);
                     }
                     None => {
                         self.error(format!(
@@ -2694,11 +2799,12 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("@path", "attach a file or image; tab completes", "прикрепить файл или картинку; tab дополняет"),
     ("!command", "run in the shell; the output joins the next prompt", "выполнить в shell; вывод уйдёт в следующий запрос"),
     ("shift+tab", "mode: ask, auto-edit, auto-accept, plan", "режим: ask, auto-edit, auto-accept, plan"),
-    ("esc", "interrupt; on an empty prompt: rewind", "прервать; на пустом вводе: откат"),
+    ("esc", "close the window of a command, interrupt; on an empty prompt: rewind", "закрыть окошко команды, прервать; на пустом вводе: откат"),
     ("ctrl+c", "clear the prompt, interrupt, twice to quit", "очистить ввод, прервать, дважды: выход"),
     ("ctrl+r", "search earlier prompts", "поиск по прошлым запросам"),
     ("ctrl+o", "expand diffs, output, pastes and thinking", "развернуть diff, вывод, вставки и размышления"),
     ("ctrl+t", "task list", "список задач"),
+    ("/btw, tab", "side chat that answers while nyxar works; tab: from one to the other", "чат сбоку, отвечает, пока nyxar работает; tab: из одного чата в другой"),
     ("wheel, pgup", "scroll; end jumps back", "листать; end вернёт вниз"),
     ("drag", "select text and copy it; two clicks: a word, three: a paragraph", "выделить и скопировать текст; два клика: слово, три: абзац"),
     ("f1 / f2", "help / settings", "справка / настройки"),

@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use nyxar_config::Config;
-use nyxar_core::{PermissionMode, for_model};
+use nyxar_core::{PermissionMode, for_model, own_price, price_per_mtok};
 
 use crate::i18n::{self, tr};
 
@@ -23,6 +23,8 @@ pub enum Id {
     SmallModel,
     Answer,
     Window,
+    PriceIn,
+    PriceOut,
     Temperature,
     Fallback,
     Team,
@@ -46,7 +48,7 @@ pub enum Kind {
 /// The menu: sections in order, with their settings.
 pub const SECTIONS: [&[Id]; 4] = [
     &[Id::Language, Id::Theme, Id::Palette, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates],
-    &[Id::Model, Id::Answer, Id::Window, Id::Effort, Id::Temperature, Id::Fallback, Id::Team, Id::SmallModel, Id::Keys],
+    &[Id::Model, Id::Answer, Id::Window, Id::PriceIn, Id::PriceOut, Id::Effort, Id::Temperature, Id::Fallback, Id::Team, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
     &[Id::File],
 ];
@@ -89,6 +91,24 @@ fn set_for_model(map: &mut std::collections::BTreeMap<String, u64>, model: &str,
     Ok(())
 }
 
+/// Sets one of the two prices of the active model. Empty: back to the known price.
+fn set_price(c: &mut Config, side: usize, value: &str) -> Result<()> {
+    let amount = value.trim_start_matches('$').trim().replace(',', ".");
+    if amount.is_empty() {
+        c.prices.remove(&c.model);
+        return Ok(());
+    }
+    let price = match amount.parse::<f64>() {
+        Ok(p) if p >= 0.0 && p.is_finite() => p,
+        _ => bail!(tr("Enter dollars per million tokens, such as 3 or 0.15", "Введите доллары за миллион токенов, например 3 или 0.15")),
+    };
+    let known = || price_per_mtok(&c.model).map_or([0.0; 2], |(i, o)| [i, o]);
+    let mut both = own_price(&c.prices, &c.model).unwrap_or_else(known);
+    both[side] = price;
+    c.prices.insert(c.model.clone(), both);
+    Ok(())
+}
+
 /// Takes `provider/model` apart. The model may hold slashes of its own.
 pub fn split_model<'a>(c: &Config, value: &'a str) -> Result<(&'a str, &'a str)> {
     match value.split_once('/') {
@@ -103,7 +123,7 @@ pub fn split_model<'a>(c: &Config, value: &'a str) -> Result<(&'a str, &'a str)>
 impl Id {
     /// Whether the value belongs to the active model.
     pub fn is_per_model(self) -> bool {
-        matches!(self, Self::Answer | Self::Window)
+        matches!(self, Self::Answer | Self::Window | Self::PriceIn | Self::PriceOut)
     }
 
     pub fn kind(self) -> Kind {
@@ -115,7 +135,7 @@ impl Id {
             Self::PasteLines => Kind::Choice(&["1", "3", "5", "10", "20", "0"]),
             Self::Effort => Kind::Choice(&EFFORTS),
             Self::Mode => Kind::Choice(&["ask", "accept_edits", "bypass", "plan"]),
-            Self::SmallModel | Self::Allow | Self::Budget | Self::Answer | Self::Window | Self::Temperature | Self::Fallback => Kind::Text,
+            Self::SmallModel | Self::Allow | Self::Budget | Self::Answer | Self::Window | Self::PriceIn | Self::PriceOut | Self::Temperature | Self::Fallback => Kind::Text,
             Self::Model | Self::Team | Self::Keys | Self::File => Kind::Open,
         }
     }
@@ -135,6 +155,8 @@ impl Id {
             Self::SmallModel => tr("Model for titles", "Модель для названий"),
             Self::Answer => tr("Longest answer", "Длина ответа"),
             Self::Window => tr("Context window", "Размер контекста"),
+            Self::PriceIn => tr("Input price", "Цена входа"),
+            Self::PriceOut => tr("Output price", "Цена выхода"),
             Self::Temperature => tr("Temperature", "Температура"),
             Self::Fallback => tr("Spare model", "Запасная модель"),
             Self::Team => tr("Team", "Команда"),
@@ -185,6 +207,14 @@ impl Id {
                 "How many tokens the active model holds. Near the end nyxar shortens the conversation. Empty: automatic.",
                 "Сколько токенов помещается в текущую модель. Ближе к концу nyxar сжимает разговор. Пусто: автоматически.",
             ),
+            Self::PriceIn => tr(
+                "Dollars per million input tokens of the active model, such as 3 or 0.15. Empty: the known prices.",
+                "Доллары за миллион входных токенов текущей модели, например 3 или 0.15. Пусто: известные цены.",
+            ),
+            Self::PriceOut => tr(
+                "Dollars per million output tokens of the active model, such as 15 or 0.60. Empty: the known prices.",
+                "Доллары за миллион выходных токенов текущей модели, например 15 или 0.60. Пусто: известные цены.",
+            ),
             Self::Temperature => tr(
                 "0 is strict, 1 is lively, up to 2. Claude and some OpenAI models do not take it. Empty: the model's own.",
                 "0 строже, 1 живее, до 2. Claude и часть моделей OpenAI её не принимают. Пусто: как у модели.",
@@ -234,6 +264,8 @@ impl Id {
             Self::Budget => c.budget_usd.map(|b| b.to_string()).unwrap_or_default(),
             Self::Answer => for_model(&c.max_tokens, &c.model).map(|n| n.to_string()).unwrap_or_default(),
             Self::Window => for_model(&c.context_windows, &c.model).map(|n| n.to_string()).unwrap_or_default(),
+            Self::PriceIn => own_price(&c.prices, &c.model).map(|p| p[0].to_string()).unwrap_or_default(),
+            Self::PriceOut => own_price(&c.prices, &c.model).map(|p| p[1].to_string()).unwrap_or_default(),
             Self::Temperature => c.temperature.map(|t| t.to_string()).unwrap_or_default(),
             Self::Fallback => match (&c.fallback_provider, &c.fallback_model) {
                 (Some(p), Some(m)) => format!("{p}/{m}"),
@@ -271,6 +303,8 @@ impl Id {
             }
             Self::Answer => set_for_model(&mut c.max_tokens, &c.model, value)?,
             Self::Window => set_for_model(&mut c.context_windows, &c.model, value)?,
+            Self::PriceIn => set_price(c, 0, value)?,
+            Self::PriceOut => set_price(c, 1, value)?,
             Self::Temperature => {
                 c.temperature = match value.replace(',', ".").parse::<f64>() {
                     _ if value.is_empty() => None,
@@ -325,6 +359,11 @@ impl Id {
             (Self::Budget, b) => format!("${b}"),
             (Self::Answer, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::answer_tokens(&c.model, nyxar_core::MAX_ANSWER)),
             (Self::Window, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::context_window(&c.model)),
+            (Self::PriceIn | Self::PriceOut, "") => match price_per_mtok(&c.model) {
+                Some((i, o)) => format!("{} · ${}", tr("auto", "авто"), if self == Self::PriceIn { i } else { o }),
+                None => tr("not set", "не задана").into(),
+            },
+            (Self::PriceIn | Self::PriceOut, p) => format!("${p}"),
             (Self::Temperature, "") => tr("the model's own", "как у модели").into(),
             (Self::Team, "") => tr("nobody yet", "пока никого").into(),
             (Self::Team, _) => c.team.iter().map(|m| m.rsplit('/').next().unwrap_or(m)).collect::<Vec<_>>().join(", "),
@@ -408,6 +447,25 @@ mod tests {
         c.model = "acme/big-7b.gguf".into();
         Id::Answer.set(&mut c, "").unwrap();
         assert_eq!(Id::Answer.get(&c), "4096");
+    }
+
+    #[test]
+    fn prices_belong_to_the_model() {
+        let mut c = Config { model: "acme/new-1.5".into(), ..Default::default() };
+        Id::PriceIn.set(&mut c, "$0,15").unwrap();
+        Id::PriceOut.set(&mut c, "3").unwrap();
+        assert!(Id::PriceOut.set(&mut c, "-1").is_err() && Id::PriceIn.set(&mut c, "дорого").is_err());
+        let path = std::env::temp_dir().join(format!("nyxar-prices-{}.toml", std::process::id()));
+        c.save_to(&path).unwrap();
+        let mut back = Config::load_from(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!((Id::PriceIn.show(&back), Id::PriceOut.show(&back)), ("$0.15".into(), "$3".into()));
+        Id::PriceIn.set(&mut back, "").unwrap();
+        assert!(back.prices.is_empty());
+        // One price of a known model leaves the other as it is.
+        c.model = "claude-opus-5-5".into();
+        Id::PriceIn.set(&mut c, "1").unwrap();
+        assert_eq!(Id::PriceOut.get(&c), "20");
     }
 
     #[test]

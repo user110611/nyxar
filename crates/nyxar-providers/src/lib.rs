@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use anthropic::AnthropicProvider;
-pub use catalog::{ModelInfo, anthropic_models, price_per_mtok};
+pub use catalog::{ModelInfo, anthropic_models, own_price, price_per_mtok, set_prices};
 pub use limits::{answer_tokens, asked_wait, context_window, for_model, is_limit, is_temporary, set_limits};
 pub use openai::OpenAiProvider;
 

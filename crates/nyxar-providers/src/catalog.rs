@@ -1,5 +1,11 @@
 //! Known models and their prices.
 
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
+/// Set in the config: input and output price, by the start of the model name.
+static PRICES: RwLock<BTreeMap<String, [f64; 2]>> = RwLock::new(BTreeMap::new());
+
 #[derive(Debug, Clone)]
 pub struct ModelInfo {
     pub id: String,
@@ -33,8 +39,24 @@ pub fn anthropic_models(provider: &str) -> Vec<ModelInfo> {
     ]
 }
 
-/// Input and output price in US dollars per million tokens, when known.
+/// Takes over the prices from the config.
+pub fn set_prices(prices: &BTreeMap<String, [f64; 2]>) {
+    *PRICES.write().unwrap_or_else(|e| e.into_inner()) = prices.clone();
+}
+
+/// The configured price of a model: the longest key that its name starts with.
+pub fn own_price(prices: &BTreeMap<String, [f64; 2]>, model: &str) -> Option<[f64; 2]> {
+    let bare = model.rsplit('/').next().unwrap_or(model);
+    let own = prices.iter().filter(|(k, _)| model.starts_with(k.as_str()) || bare.starts_with(k.as_str()));
+    own.max_by_key(|(k, _)| k.len()).map(|(_, p)| *p)
+}
+
+/// Input and output price in US dollars per million tokens, when known. The
+/// config comes first.
 pub fn price_per_mtok(model: &str) -> Option<(f64, f64)> {
+    if let Some([input, output]) = own_price(&PRICES.read().unwrap_or_else(|e| e.into_inner()), model) {
+        return Some((input, output));
+    }
     Some(match model {
         "claude-fable-5-2" => (8.0, 40.0),
         "claude-opus-5-5" => (4.0, 20.0),

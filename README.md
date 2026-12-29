@@ -50,6 +50,14 @@ nyxar читает и правит файлы, запускает команды
   <img src="assets/screenshot-team.svg" alt="Команда: несколько моделей работают над одной задачей" width="820">
 </p>
 
+Большую задачу nyxar может разделить между субагентами: до шести копий той же модели работают одновременно, а в чате видно, чем занята каждая и что она изменила. Одни только ищут и читают, другие меняют файлы с теми же правами, что и главный агент. nyxar запускает их сам, когда это полезно, или по просьбе: `/agents задача`.
+
+`/btw` делит окно на две части: справа чат, где можно спрашивать о работе и коде, слева nyxar продолжает задачу. Ответ приходит сразу, ждать конца работы не нужно, и в контекст задачи этот разговор не попадает. `tab` или клик переключает между чатами, `esc` закрывает правый; следующий `/btw` откроет его с того же места.
+
+<p align="center">
+  <img src="assets/screenshot-btw.svg" alt="Чат сбоку: вопрос по коду, пока nyxar работает над задачей" width="820">
+</p>
+
 <p align="center">
   <img src="assets/screenshot-models.svg" alt="Выбор модели" width="49%">
   <img src="assets/screenshot-permission.svg" alt="Запрос разрешения" width="49%">
@@ -111,10 +119,11 @@ nyxar update                            # обновиться до послед
 | `alt+c` | скопировать последний ответ |
 | `ctrl+z`, `ctrl+y` | отменить и вернуть правку в поле ввода |
 | `shift+tab` | режим: ask → auto-edit → auto-accept → plan |
-| `esc` | прервать; на пустом вводе — откат (`/rewind`) |
+| `esc` | закрыть окошко команды, прервать; на пустом вводе — откат (`/rewind`) |
 | `ctrl+r` | поиск по истории ввода |
 | `ctrl+o` | развернуть diff, вывод, вставки и размышления |
 | `ctrl+t` | список задач |
+| `/btw`, `tab` | открыть чат сбоку; перейти из одного чата в другой |
 | `@путь` | приложить файл или картинку |
 | `!команда` | выполнить в shell; вывод уйдет в следующий запрос |
 | колесо, `pgup`, `pgdn` | листать разговор |
@@ -126,7 +135,9 @@ nyxar update                            # обновиться до послед
 
 ## Команды
 
-`/login` `/model` `/team` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/yux` `/clear` `/quit`
+
+Ответ команды и вывод `!команды` появляются в окошке над полем ввода и остаются на виду, пока nyxar пишет. `esc` или следующая команда закрывает его, длинный вывод листается колесом или `pgup`, `pgdn`.
 
 Свои команды пишутся как Markdown-файлы в `.nyxar/commands/имя.md` (в проекте) или в папке конфига `commands/`. `$ARGUMENTS` заменяется текстом после команды.
 
@@ -159,6 +170,9 @@ qwen3 = 32768                  # начало имени модели = токе
 
 [max_tokens]                   # самый длинный ответ; без записи — сколько разрешит провайдер
 qwen3 = 8192
+
+[prices]                       # доллары за миллион токенов: [вход, выход]
+"deepseek/deepseek-chat" = [0.27, 1.10]
 
 [profiles.cheap]
 model = "claude-haiku-5-5"

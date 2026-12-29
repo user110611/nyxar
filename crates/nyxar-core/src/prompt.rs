@@ -57,7 +57,8 @@ Platform: {os}; shell commands run in {shell}
 Date: {date}{branch}
 
 # How to work
-- Read the relevant code before changing it. Use glob and grep to find things; use task for broad research.
+- Read the relevant code before changing it. Use glob and grep to find things; use agents for broad research.
+- When work splits into parts that do not depend on each other, or the user asks for sub-agents (a message that starts with /agents does), hand the parts out with agents. Check what comes back: a report is not proof.
 - Make the smallest change that does the job, in the style of the surrounding code.
 - Use edit_file for changes to existing files; old_string must match the file exactly.
 - After a change, run the project's build or tests when that is cheap, and fix what breaks.
@@ -83,9 +84,10 @@ End with a concrete, numbered plan for the user to approve.",
     p
 }
 
-pub const SUBAGENT_PROMPT: &str = "You are a research sub-agent of nyxar. You have read-only tools. \
-Investigate the task you are given, then reply with a concise report of what you found: file paths \
-with line numbers, facts and open questions. Do not invent anything you did not see.";
+pub const ASIDE_PROMPT: &str = "<side_chat>\nFrom here on this is a side chat with the user, next to the \
+work above. The work goes on by itself in the main chat: do not continue it and change \
+nothing. Answer what the user asks here, briefly and in their language. What was done so far is \
+above. If you need to look at the project, read_file, glob and grep work here; nothing else does.\n</side_chat>";
 
 pub const COMPACT_PROMPT: &str = "Summarize the conversation so far so that work can continue from the \
 summary alone. Include: the user's goals and constraints, decisions made, files read or changed (with \

@@ -22,6 +22,11 @@ use crate::tools::{ToolOutput, parse, truncate};
 
 /// The name of the tool that the lead hands out work with.
 pub const TEAM_TOOL: &str = "team";
+/// The name of the tool that starts sub-agents: the same model, several times.
+pub const AGENTS_TOOL: &str = "agents";
+
+/// So many sub-agents work at once.
+const MAX_AGENTS: usize = 6;
 
 const MAX_REPORT_CHARS: usize = 20_000;
 
@@ -38,6 +43,8 @@ pub struct Mate {
 pub struct MateState {
     pub name: String,
     pub task: String,
+    /// A sub-agent of the active model, not another model.
+    pub sub: bool,
     /// The tool in use and what it works on.
     pub now: Option<(String, String)>,
     /// Waits for a rate limit to pass.
@@ -114,6 +121,54 @@ struct Part {
     prompt: String,
 }
 
+#[derive(Deserialize)]
+struct AgentsIn {
+    tasks: Vec<SubTask>,
+}
+
+#[derive(Deserialize)]
+struct SubTask {
+    name: String,
+    description: String,
+    prompt: String,
+    #[serde(default)]
+    edits: bool,
+}
+
+pub(crate) fn agents_tool() -> ToolSpec {
+    ToolSpec {
+        name: AGENTS_TOOL.into(),
+        description: format!(
+            "Start sub-agents that do parts of the work for you. All tasks of one call run at the same time, at most {MAX_AGENTS}; you get every report when the last one is done. \
+Use it to search widely without filling your own context, and for parts that do not depend on each other. Do small things yourself. \
+A sub-agent sees nothing of your conversation and is gone after its report."
+        ),
+        input_schema: json!({"type": "object", "properties": {
+            "tasks": {"type": "array", "maxItems": MAX_AGENTS, "items": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "One or two words for the user to tell them apart, such as tests"},
+                "description": {"type": "string", "description": "Three to five words"},
+                "prompt": {"type": "string", "description": "Everything the sub-agent needs to know: the goal, the files that are its own, constraints, what to report"},
+                "edits": {"type": "boolean", "description": "true: it may change files and run commands, under the same permissions as you. false: it only looks"}
+            }, "required": ["name", "description", "prompt", "edits"], "additionalProperties": false}}
+        }, "required": ["tasks"], "additionalProperties": false}),
+    }
+}
+
+fn sub_prompt(name: &str, edits: bool) -> String {
+    let part = if edits {
+        "- Others may change files at the same time. Leave their files alone; a build or test may fail because of their unfinished work.
+- Finish with a short report: what you did and why, which files you changed, what you checked and what is still open."
+    } else {
+        "- You only look: change nothing.
+- Finish with a concise report of what you found: file paths with line numbers, facts and open questions. Do not invent anything you did not see."
+    };
+    format!(
+        "\n\n# Your part\nYou are the sub-agent \"{name}\". The agent that talks to the user started you and wrote the message you get. \
+The user does not read your replies and cannot answer you: put open questions into your report.
+- Do your part and nothing beyond it.\n{part}"
+    )
+}
+
 fn team_tool(names: &[&str]) -> ToolSpec {
     ToolSpec {
         name: TEAM_TOOL.into(),
@@ -182,22 +237,28 @@ impl Agent {
             .into_iter()
             .zip(mates)
             .map(|(name, m)| {
-                let mut a = Agent::new(m.provider, &m.provider_id, &m.model, self.cwd.clone());
-                a.role = mate_prompt(&name, &lead);
-                a.name = Some(name);
-                a.effort = self.effort.clone();
-                a.mode = self.mode.clone();
-                a.rules = self.rules.clone();
-                a.asking = self.asking.clone();
-                a.allow_commands = self.allow_commands.clone();
-                a.allow_folders = self.allow_folders.clone();
-                a.mcp = self.mcp.clone();
-                a.hooks = self.hooks.clone();
-                a.max_tokens = self.max_tokens;
-                a.temperature = self.temperature;
-                a
+                let role = mate_prompt(&name, &lead);
+                self.helper(m, name, role)
             })
             .collect();
+    }
+
+    /// An agent that works for this one, under the same rules.
+    fn helper(&self, m: Mate, name: String, role: String) -> Agent {
+        let mut a = Agent::new(m.provider, &m.provider_id, &m.model, self.cwd.clone());
+        a.role = role;
+        a.name = Some(name);
+        a.effort = self.effort.clone();
+        a.mode = self.mode.clone();
+        a.rules = self.rules.clone();
+        a.asking = self.asking.clone();
+        a.allow_commands = self.allow_commands.clone();
+        a.allow_folders = self.allow_folders.clone();
+        a.mcp = self.mcp.clone();
+        a.hooks = self.hooks.clone();
+        a.max_tokens = self.max_tokens;
+        a.temperature = self.temperature;
+        a
     }
 
     fn mate_names(&self) -> Vec<&str> {
@@ -255,8 +316,42 @@ impl Agent {
             }
         }
 
+        // Taken out, so that this agent stays free to count what they spend.
+        let mut team = std::mem::take(&mut self.team);
+        let out = self.side_by_side(id, &mut team, tasks, false, tx).await;
+        self.team = team;
+        Ok(out)
+    }
+
+    /// Runs the tasks of one `agents` call, each in an agent of its own.
+    pub(crate) async fn send_agents(&mut self, id: &str, input: &Value, tx: &UnboundedSender<AgentEvent>) -> Result<ToolOutput> {
+        let AgentsIn { tasks } = parse(input)?;
+        if tasks.is_empty() {
+            bail!("tasks is empty");
+        }
+        if tasks.len() > MAX_AGENTS {
+            bail!("At most {MAX_AGENTS} sub-agents work at once. Send the rest in the next call.");
+        }
+        let (mut agents, mut parts): (Vec<Agent>, Vec<Part>) = (Vec::new(), Vec::new());
+        for (i, t) in tasks.into_iter().enumerate() {
+            let mut name = t.name.lines().next().unwrap_or_default().trim().to_string();
+            if name.is_empty() || parts.iter().any(|p| p.member == name) {
+                name = format!("{name} {}", i + 1).trim().to_string();
+            }
+            let same = Mate { provider: self.provider.clone(), provider_id: self.provider_id.clone(), model: self.model.clone() };
+            let mut a = self.helper(same, name.clone(), sub_prompt(&name, t.edits));
+            a.looks_only = !t.edits;
+            a.fallback = self.fallback.clone();
+            agents.push(a);
+            parts.push(Part { member: name, description: t.description, prompt: t.prompt });
+        }
+        Ok(self.side_by_side(id, &mut agents, parts, true, tx).await)
+    }
+
+    /// Lets agents do their parts at the same time and gathers the reports.
+    async fn side_by_side(&mut self, id: &str, team: &mut [Agent], tasks: Vec<Part>, sub: bool, tx: &UnboundedSender<AgentEvent>) -> ToolOutput {
         let mut states: Vec<MateState> =
-            tasks.iter().map(|t| MateState { name: t.member.clone(), task: t.description.clone(), ..Default::default() }).collect();
+            tasks.iter().map(|t| MateState { name: t.member.clone(), task: t.description.clone(), sub, ..Default::default() }).collect();
         let show = |states: &[MateState]| {
             let _ = tx.send(AgentEvent::Team { id: id.to_string(), mates: states.to_vec() });
         };
@@ -264,12 +359,10 @@ impl Agent {
 
         let claims = Claims::default();
         let files = self.checkpoints.last().map(|c| c.files.clone());
-        // Taken out, so that this agent stays free to count what they spend.
-        let mut team = std::mem::take(&mut self.team);
         let (etx, mut erx) = mpsc::unbounded_channel();
         {
             let mut running = FuturesUnordered::new();
-            for mate in &mut team {
+            for mate in team.iter_mut() {
                 let Some(n) = tasks.iter().position(|t| Some(t.member.as_str()) == mate.name.as_deref()) else { continue };
                 mate.claims = Some(claims.clone());
                 mate.journal = files.clone();
@@ -306,7 +399,6 @@ impl Agent {
                 }
             }
         }
-        self.team = team;
         for s in states.iter_mut().filter(|s| s.done.is_none()) {
             s.end(false, "Stopped before the end: the budget is used up.".into());
         }
@@ -320,7 +412,7 @@ impl Agent {
             format!("## {} · {state}\nChanged files: {changed}\n\n{}", s.name, truncate(s.report.clone(), MAX_REPORT_CHARS))
         });
         let content = reports.collect::<Vec<_>>().join("\n\n");
-        Ok(ToolOutput { is_error: ok == 0, ..ToolOutput::ok(content, format!("{ok}/{} done", states.len())) })
+        ToolOutput { is_error: ok == 0, ..ToolOutput::ok(content, format!("{ok}/{} done", states.len())) }
     }
 
     /// Takes over what a teammate reports while it works. Returns whether
@@ -593,6 +685,72 @@ mod tests {
         assert_eq!(last_states(&events)[0].done, Some(false));
         assert_eq!(boss.seen.lock().unwrap().len(), 1);
         assert_eq!(dir.read("b.txt"), None);
+    }
+
+    /// Answers by what it is asked, since sub-agents share one provider.
+    struct Boss(Mutex<Vec<ChatRequest>>, tokio::sync::Barrier);
+
+    #[async_trait]
+    impl Provider for Boss {
+        fn id(&self) -> &str {
+            "test"
+        }
+        async fn chat(&self, req: &ChatRequest, _events: &UnboundedSender<StreamEvent>) -> Result<ChatResponse> {
+            self.0.lock().unwrap().push(req.clone());
+            let first = req.messages[0]["content"][0]["text"].as_str().unwrap().to_string();
+            let content = match (first.as_str(), req.messages.len()) {
+                ("go", 1) => call(
+                    AGENTS_TOOL,
+                    json!({"tasks": [
+                        {"name": "maker", "description": "make a", "prompt": "make", "edits": true},
+                        {"name": "maker", "description": "look", "prompt": "peek", "edits": false}
+                    ]}),
+                ),
+                ("go", _) => say("all done"),
+                (_, 1) => {
+                    // Both are here at once, or neither gets on.
+                    self.1.wait().await;
+                    write(&format!("{first}.txt"), "x\n")
+                }
+                _ => say(&format!("report of {first}")),
+            };
+            let stop_reason = if content[0]["type"] == "tool_use" { StopReason::ToolUse } else { StopReason::EndTurn };
+            Ok(ChatResponse { content, stop_reason, usage: Usage { input_tokens: 1000, ..Default::default() }, model: "claude-opus-5-5".into() })
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn sub_agents_work_at_the_same_time_and_only_the_allowed_ones_change_files() {
+        let dir = Folder::new("sub");
+        let boss = Arc::new(Boss(Mutex::default(), tokio::sync::Barrier::new(2)));
+        let mut a = Agent::new(boss.clone(), "test", "claude-opus-5-5", dir.0.clone());
+        a.mode.set(PermissionMode::AcceptEdits);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::time::timeout(Duration::from_secs(20), a.run(user_text("go"), tx)).await.expect("they hang");
+        let mut events = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            events.push(e);
+        }
+        let states = last_states(&events);
+        assert!(states.iter().all(|s| s.sub && s.done == Some(true)));
+        assert_eq!((states[0].name.as_str(), states[1].name.as_str()), ("maker", "maker 2"));
+        assert_eq!((dir.read("make.txt").as_deref(), dir.read("peek.txt")), (Some("x\n"), None));
+        let report = result(&a, 2);
+        assert!(report.contains("Changed files: make.txt\n\nreport of make") && report.contains("report of peek"), "{report}");
+        // Their work counts, and they start no further ones.
+        assert_eq!(a.total_usage.input_tokens, 6000);
+        for r in boss.0.lock().unwrap().iter() {
+            let has = |n: &str| r.tools.iter().any(|t| t.name == n);
+            let looks = r.system.contains("You only look");
+            assert_eq!(has(AGENTS_TOOL), !r.system.contains("You are the sub-agent"));
+            assert_eq!(has("write_file") && has("bash"), !looks);
+        }
+        let (tx, _rx) = mpsc::unbounded_channel();
+        a.rewind(0, &tx).unwrap();
+        assert_eq!(dir.read("make.txt"), None);
     }
 
     #[test]

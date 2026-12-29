@@ -17,12 +17,15 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::diff::DiffSummary;
 use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, beyond, command_key, decide};
-use crate::prompt::{COMPACT_PROMPT, SUBAGENT_PROMPT, TITLE_PROMPT, system_prompt};
-use crate::team::{Claims, MateState, TEAM_TOOL};
+use crate::prompt::{ASIDE_PROMPT, COMPACT_PROMPT, TITLE_PROMPT, system_prompt};
+use crate::team::{AGENTS_TOOL, Claims, MateState, TEAM_TOOL, agents_tool};
 use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, target_path, touched_path};
 
 const MAX_STEPS: usize = 150;
-const SUBAGENT_STEPS: usize = 40;
+const ASIDE_STEPS: usize = 40;
+
+/// What a sub-agent that only looks can use.
+const LOOKING: [&str; 4] = ["read_file", "glob", "grep", "web_fetch"];
 
 /// A question to the user about one tool call.
 #[derive(Debug)]
@@ -100,6 +103,8 @@ pub struct Agent {
     pub cwd: PathBuf,
     pub mcp: Arc<McpHub>,
     pub total_usage: Usage,
+    /// What each model of this session used, to count again at a new price.
+    pub spent: BTreeMap<String, Usage>,
     pub total_cost: f64,
     pub context_tokens: u64,
     pub checkpoints: Vec<Checkpoint>,
@@ -117,6 +122,8 @@ pub struct Agent {
     /// taken, and where the turn of the lead keeps the files as they were.
     pub(crate) name: Option<String>,
     pub(crate) role: String,
+    /// A sub-agent that may look at things and nothing else.
+    pub(crate) looks_only: bool,
     pub(crate) claims: Option<Claims>,
     pub(crate) journal: Option<Files>,
 }
@@ -157,6 +164,7 @@ impl Agent {
             cwd,
             mcp: Arc::new(McpHub::default()),
             total_usage: Usage::default(),
+            spent: BTreeMap::new(),
             total_cost: 0.0,
             context_tokens: 0,
             checkpoints: Vec::new(),
@@ -169,6 +177,7 @@ impl Agent {
             team: Vec::new(),
             name: None,
             role: String::new(),
+            looks_only: false,
             claims: None,
             journal: None,
         }
@@ -183,28 +192,91 @@ impl Agent {
         system_prompt(&self.cwd, self.mode.get()) + &self.team_prompt()
     }
 
-    /// Answers a side question with the conversation as context, without
-    /// adding anything to the history.
-    pub async fn side_question(&self, question: &str) -> Result<String> {
-        let mut req = self.request(self.system(), self.tool_specs());
-        let mut msgs = req.messages.clone();
-        if let Some(last) = msgs.last()
-            && last["role"] == "assistant"
-            && !tool_calls_in(last["content"].as_array().map(Vec::as_slice).unwrap_or(&[])).is_empty()
-        {
-            anyhow::bail!("wait until the current tool calls finish");
+    /// Answers in the chat next to the work, with `messages` as the state of
+    /// the work and `chat` as what was said there, up to the new question. It
+    /// may look at files, but changes nothing.
+    pub async fn aside(&mut self, chat: Vec<Value>, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
+        self.join_aside(chat);
+        // The same tools as in the work, so that the provider's cache still fits.
+        let tools = self.tool_specs();
+        for _ in 0..ASIDE_STEPS {
+            let req = self.request(self.system(), tools.clone());
+            let reply = self.call_model(req, tx).await?;
+            self.record_usage(&reply, tx);
+            if !reply.content.is_empty() {
+                self.messages.push(reply.to_message());
+            }
+            if let StopReason::Refusal(why) = &reply.stop_reason {
+                anyhow::bail!("The model declined this request ({why}).");
+            }
+            let calls = reply.tool_calls();
+            if calls.is_empty() || reply.stop_reason != StopReason::ToolUse {
+                return Ok(());
+            }
+            let results: Vec<Value> = calls
+                .iter()
+                .map(|c| {
+                    let mut out = self.look(c);
+                    if !out.is_error {
+                        let summary = call_summary(&c.name, &c.input, &self.cwd);
+                        let _ = tx.send(AgentEvent::ToolStart { id: c.id.clone(), name: c.name.clone(), summary: summary.clone() });
+                        out = self.finish(c, tx, &summary, out);
+                    }
+                    tool_result_block(&c.id, &out.content, out.is_error)
+                })
+                .collect();
+            self.messages.push(json!({"role": "user", "content": results}));
         }
-        msgs.push(user_text(&format!("Side question (answer briefly, do not call tools): {question}")));
-        req.messages = msgs;
-        req.effort = "low".into();
-        let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
-        Ok(stream_once(&self.provider, &req, &quiet, &Arc::default()).await?.text())
+        Ok(())
+    }
+
+    /// Puts the side chat behind the work, which may be in the middle of a step.
+    fn join_aside(&mut self, chat: Vec<Value>) {
+        let mut chat = chat.into_iter();
+        let Some(first) = chat.next() else { return };
+        let mut blocks: Vec<Value> = match self.messages.last() {
+            Some(m) if m["role"] == "assistant" => tool_calls_in(m["content"].as_array().map(Vec::as_slice).unwrap_or(&[]))
+                .iter()
+                .map(|c| tool_result_block(&c.id, "Still running; there is no result yet.", false))
+                .collect(),
+            _ => Vec::new(),
+        };
+        blocks.push(json!({"type": "text", "text": ASIDE_PROMPT}));
+        match &first["content"] {
+            Value::Array(a) => blocks.extend(a.iter().cloned()),
+            other => blocks.push(json!({"type": "text", "text": other.as_str().unwrap_or_default()})),
+        }
+        // Some models take no two messages of the user in a row.
+        match self.messages.last_mut().filter(|m| m["role"] == "user").and_then(|m| m["content"].as_array_mut()) {
+            Some(content) => content.extend(blocks),
+            None => self.messages.push(json!({"role": "user", "content": blocks})),
+        }
+        self.messages.extend(chat);
+    }
+
+    /// Runs a call that only looks at the project; anything else is an error.
+    fn look(&self, call: &ToolCall) -> ToolOutput {
+        let run = match call.name.as_str() {
+            "read_file" => tools::read_file,
+            "glob" => tools::glob,
+            "grep" => tools::grep,
+            other => return ToolOutput::err(format!("{other} is not available in the side chat. Answer without it.")),
+        };
+        let outside = target_path(&call.name, &call.input, &self.cwd).and_then(|p| beyond(&p, false, &self.cwd, &self.allow_folders));
+        if outside.is_some() && self.mode.get() != PermissionMode::Bypass {
+            return ToolOutput::err("The side chat stays inside the project. Answer without this file.");
+        }
+        run(&call.input, &self.cwd).unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")))
     }
 
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
+        if self.looks_only {
+            return builtin_tools().iter().filter(|t| LOOKING.contains(&t.name)).map(|t| t.spec()).collect();
+        }
         // The task list on screen is the lead's.
         let mate = self.name.is_some();
         let mut specs: Vec<ToolSpec> = builtin_tools().iter().filter(|t| !(mate && t.name == "todo_write")).map(|t| t.spec()).collect();
+        specs.extend((!mate).then(agents_tool));
         specs.extend(self.team_spec());
         for t in self.mcp.tools() {
             specs.push(ToolSpec {
@@ -218,7 +290,7 @@ impl Agent {
 
     fn tool_kind(name: &str) -> ToolKind {
         // What teammates do is checked call by call.
-        if name == TEAM_TOOL {
+        if name == TEAM_TOOL || name == AGENTS_TOOL {
             return ToolKind::Read;
         }
         builtin_tools().iter().find(|t| t.name == name).map(|t| t.kind).unwrap_or(ToolKind::External)
@@ -270,9 +342,23 @@ impl Agent {
         }
     }
 
+    /// Changes the prices and counts what was used so far again. Returns by how
+    /// much the cost changed.
+    pub fn reprice(&mut self, prices: &BTreeMap<String, [f64; 2]>) -> f64 {
+        let sum = |a: &Self| a.spent.iter().map(|(m, u)| cost_usd(m, u)).sum::<f64>();
+        let before = sum(self);
+        nyxar_providers::set_prices(prices);
+        let by = sum(self) - before;
+        self.total_cost += by;
+        by
+    }
+
     fn record_usage(&mut self, r: &ChatResponse, tx: &mpsc::UnboundedSender<AgentEvent>) {
-        let model = if r.model.is_empty() { self.model.clone() } else { r.model.clone() };
+        // Some providers answer under another name than the one asked for.
+        let same = r.model.is_empty() || (self.fallback.is_none() && price_per_mtok(&r.model).is_none());
+        let model = if same { self.model.clone() } else { r.model.clone() };
         let cost = cost_usd(&model, &r.usage);
+        self.spent.entry(model).or_default().add(&r.usage);
         self.total_usage.add(&r.usage);
         self.total_cost += cost;
         self.context_tokens = r.usage.context_tokens();
@@ -434,6 +520,9 @@ impl Agent {
 
     async fn execute(&mut self, call: &ToolCall, tx: &mpsc::UnboundedSender<AgentEvent>) -> ToolOutput {
         let summary = call_summary(&call.name, &call.input, &self.cwd);
+        if self.looks_only && !LOOKING.contains(&call.name.as_str()) {
+            return self.finish(call, tx, &summary, ToolOutput::err(format!("{} is not available: you only look. Put what should be done into your report.", call.name)));
+        }
         if let Some(reason) = self.run_hooks("pre_tool", &call.name, &call.input).await {
             return self.finish(call, tx, &summary, ToolOutput::err(format!("Blocked by a pre_tool hook: {reason}")));
         }
@@ -501,7 +590,7 @@ impl Agent {
                 let _ = tx.send(AgentEvent::Todos(todos));
                 out
             }),
-            "task" => self.subagent(&call.input, tx).await,
+            AGENTS_TOOL if self.name.is_none() => self.send_agents(&call.id, &call.input, tx).await,
             TEAM_TOOL if !self.team.is_empty() => self.delegate(&call.id, &call.input, tx).await,
             name if name.starts_with("mcp__") => match self.mcp.call(name, call.input.clone()).await {
                 Ok((text, is_error)) => Ok(ToolOutput {
@@ -515,66 +604,6 @@ impl Agent {
             other => Ok(ToolOutput::err(format!("Unknown tool: {other}"))),
         };
         res.unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")))
-    }
-
-    /// Runs a read-only sub-agent and returns its report.
-    async fn subagent(&mut self, input: &Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ToolOutput> {
-        let prompt = input["prompt"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| anyhow::anyhow!("prompt is required"))?;
-        let read_only: Vec<ToolSpec> = builtin_tools()
-            .iter()
-            .filter(|t| matches!(t.name, "read_file" | "glob" | "grep"))
-            .map(|t| t.spec())
-            .collect();
-        let mut messages = vec![user_text(prompt)];
-        let system = format!("{SUBAGENT_PROMPT}\n\nWorking directory: {}", self.cwd.display());
-        let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
-        let mut steps = 0;
-        let mut calls_made = 0;
-        loop {
-            steps += 1;
-            let req = ChatRequest {
-                model: self.model.clone(),
-                system: system.clone(),
-                messages: messages.clone(),
-                tools: read_only.clone(),
-                max_tokens: 32_000,
-                effort: "medium".into(),
-                temperature: self.temperature,
-            };
-            let reply = stream_once(&self.provider, &req, &quiet, &Arc::default()).await?;
-            self.record_usage(&reply, tx);
-            if !reply.content.is_empty() {
-                messages.push(reply.to_message());
-            }
-            if reply.stop_reason != StopReason::ToolUse || steps >= SUBAGENT_STEPS {
-                let text = reply.text();
-                return Ok(ToolOutput::ok(
-                    if text.is_empty() { "The sub-agent returned no report.".to_string() } else { text },
-                    format!("Done · {calls_made} tool calls"),
-                ));
-            }
-            let mut results = Vec::new();
-            for c in reply.tool_calls() {
-                calls_made += 1;
-                let run = match c.name.as_str() {
-                    "read_file" => tools::read_file,
-                    "glob" => tools::glob,
-                    "grep" => tools::grep,
-                    other => {
-                        results.push(tool_result_block(&c.id, &format!("{other} is not available to sub-agents"), true));
-                        continue;
-                    }
-                };
-                let summary = call_summary(&c.name, &c.input, &self.cwd);
-                let out = match self.permit(&c, &summary, tx).await {
-                    Ok(()) => run(&c.input, &self.cwd),
-                    Err(why) => Ok(ToolOutput::err(why)),
-                }
-                .unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")));
-                results.push(tool_result_block(&c.id, &out.content, out.is_error));
-            }
-            messages.push(json!({"role": "user", "content": results}));
-        }
     }
 
     /// Runs hook commands. For pre_tool, a failing hook blocks the call and
@@ -780,6 +809,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_side_chat_joins_work_in_progress_and_only_looks() {
+        let dir = std::env::temp_dir().join(format!("nyxar-aside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "forty-two\n").unwrap();
+        let outside = std::env::temp_dir().join(format!("nyxar-aside-{}.txt", std::process::id()));
+        std::fs::write(&outside, "secret").unwrap();
+        let call = |id: &str, name: &str, input: Value| json!({"type": "tool_use", "id": id, "name": name, "input": input});
+        let provider: SharedProvider = Arc::new(Scripted(Mutex::new(vec![
+            reply(
+                vec![
+                    call("r", "read_file", json!({"path": "a.txt"})),
+                    call("w", "write_file", json!({"path": "b.txt", "content": "x"})),
+                    call("o", "read_file", json!({"path": outside.display().to_string()})),
+                ],
+                StopReason::ToolUse,
+            ),
+            reply(vec![json!({"type": "text", "text": "42"})], StopReason::EndTurn),
+        ])));
+        let mut agent = Agent::new(provider, "test", "claude-opus-5-5", dir.clone());
+        agent.messages = vec![user_text("build it"), json!({"role": "assistant", "content": [call("busy", "bash", json!({"command": "make"}))]})];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let chat = vec![user_text("one?"), json!({"role": "assistant", "content": [{"type": "text", "text": "1"}]}), user_text("what is in a.txt?")];
+        agent.aside(chat, &tx).await.unwrap();
+
+        let m = &agent.messages;
+        // The step that still runs has a result, so the history is valid.
+        assert_eq!(m[2]["content"][0]["tool_use_id"], "busy");
+        assert_eq!(m[2]["content"][2]["text"], "one?");
+        let roles: Vec<&str> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user", "assistant", "user", "assistant", "user", "assistant"]);
+        let results = &m[6]["content"];
+        assert!(results[0]["content"].as_str().unwrap().contains("forty-two"));
+        assert!(results[1]["is_error"].as_bool().unwrap() && results[2]["is_error"].as_bool().unwrap(), "{results}");
+        assert!(!results.to_string().contains("secret") && !dir.join("b.txt").exists());
+        let mut tools = 0;
+        while let Ok(e) = rx.try_recv() {
+            tools += matches!(e, AgentEvent::ToolEnd { ok: true, .. }) as u32;
+        }
+        assert_eq!(tools, 1);
+
+        // After a finished step it goes into the message with the results.
+        agent.messages = vec![user_text("build it")];
+        agent.join_aside(vec![user_text("one?")]);
+        assert_eq!(agent.messages.len(), 1);
+        assert_eq!(agent.messages[0]["content"][2]["text"], "one?");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_file(&outside).ok();
+    }
+
+    #[tokio::test]
+    async fn a_new_price_counts_for_what_was_used() {
+        let mut answer = reply(vec![json!({"type": "text", "text": "ok"})], StopReason::EndTurn);
+        answer.model = "answers-under-another-name".into();
+        answer.usage = Usage { input_tokens: 1_000_000, output_tokens: 500_000, ..Default::default() };
+        let mut agent = Agent::new(Arc::new(Scripted(Mutex::new(vec![answer]))), "test", "maker/priced-1", std::env::temp_dir());
+        agent.run(user_text("hi"), mpsc::unbounded_channel().0).await;
+        assert_eq!(agent.total_cost, 0.0);
+        let prices = BTreeMap::from([("priced".to_string(), [3.0, 10.0])]);
+        assert_eq!(agent.reprice(&prices), 8.0);
+        assert_eq!(agent.reprice(&prices), 0.0);
+        assert_eq!(agent.total_cost, 8.0);
+    }
+
+    #[tokio::test]
     async fn waits_out_a_rate_limit() {
         let mut agent = Agent::new(Arc::new(Busy(AtomicBool::new(false))), "busy", "m", std::env::temp_dir());
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -836,7 +929,7 @@ mod tests {
         let provider: SharedProvider = Arc::new(Scripted(Mutex::new(vec![
             read(),
             call("edit_file", json!({"path": "../secret.txt", "old_string": "secret", "new_string": "gone"})),
-            call("task", json!({"description": "look", "prompt": "look"})),
+            call("agents", json!({"tasks": [{"name": "eyes", "description": "look", "prompt": "look", "edits": false}]})),
             read(),
             end(),
             end(),

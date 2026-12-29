@@ -47,15 +47,13 @@ pub struct Selection {
 
 impl Selection {
     /// Called once per frame, before drawing, with the layout about to be
-    /// shown. Returns by how many lines to scroll to hold the text still.
-    pub fn grown(&mut self, total: usize, width: usize, expand: bool) -> usize {
+    /// shown.
+    pub fn laid_out(&mut self, total: usize, width: usize, expand: bool) {
         if self.layout != (width, expand) || total < self.total {
             self.layout = (width, expand);
             self.clear();
         }
-        let by = total - self.total.min(total);
         self.total = total;
-        if self.held { by } else { 0 }
     }
 
     pub fn placed(&mut self, area: Rect, top: usize, cache: &Cache) {
