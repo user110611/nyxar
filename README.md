@@ -3,6 +3,12 @@
 </p>
 
 <p align="center">
+  <a href="README.md"><img src="https://img.shields.io/badge/English-fff?style=for-the-badge" alt="English"></a>
+  <a href="README.ru.md"><img src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-333?style=for-the-badge" alt="Русский"></a>
+  <a href="README.it.md"><img src="https://img.shields.io/badge/Italiano-333?style=for-the-badge" alt="Italiano"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/user110611/nyxar/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/user110611/nyxar/ci.yml?branch=main&style=flat-square&label=CI&color=555" alt="CI"></a>
   <a href="https://github.com/user110611/nyxar/releases/latest"><img src="https://img.shields.io/github/v/release/user110611/nyxar?style=flat-square&color=333" alt="Release"></a>
   <a href="https://github.com/user110611/nyxar/releases"><img src="https://img.shields.io/github/downloads/user110611/nyxar/total?style=flat-square&color=333" alt="Downloads"></a>
@@ -11,73 +17,75 @@
   <img src="https://img.shields.io/badge/rust-2024-333?style=flat-square&logo=rust" alt="Rust">
 </p>
 
-<p align="center"><b>Агентный CLI для работы с кодом через любую нейросеть.</b><br>
-Claude · OpenAI · Gemini · OpenRouter · Ollama · LM Studio · любой OpenAI-совместимый API · MCP</p>
+<p align="center"><b>An agentic coding CLI for any LLM.</b><br>
+Claude · OpenAI · Gemini · OpenRouter · Ollama · LM Studio · any OpenAI-compatible API · MCP</p>
 
-<p align="center"><a href="https://user110611.github.io/nyxar/"><b>Сайт Nyxar CLI</b></a> · <a href="#english">English</a> · <a href="#установка">Установка</a> · <a href="ROADMAP.md">Roadmap</a></p>
+<p align="center"><a href="https://user110611.github.io/nyxar/en/"><b>Nyxar CLI website</b></a> · <a href="#installation">Installation</a> · <a href="ROADMAP.md">Roadmap</a> (in Russian)</p>
 
 <p align="center">
-  <img src="assets/screenshot-chat.svg" alt="nyxar: правка файла с diff" width="820">
+  <img src="assets/screenshot-chat.svg" alt="nyxar: editing a file with a diff" width="820">
 </p>
 
-nyxar читает и правит файлы, запускает команды, ищет по проекту и перед каждым рискованным шагом спрашивает разрешение. Один бинарник на Rust, без Node и Python. Черно-белый интерфейс в терминале с цветными метками. И летучая мышь.
+nyxar reads and edits files, runs commands, searches your project, and asks before every risky step. One Rust binary, no Node or Python. A black and white interface in the terminal with colored marks. And a bat.
 
 <p align="center">
-  <img src="assets/yux.svg" alt="Юкс, летучая мышь nyxar: прилетает, ждет, думает, работает, просит разрешения, радуется, спит" width="720">
+  <img src="assets/yux.svg" alt="Yux, the nyxar bat: flies in, waits, thinks, works, asks for permission, celebrates, sleeps" width="720">
 </p>
 
-## Возможности
+## Features
 
-- **Юкс.** Летучая мышь сидит рядом с полем ввода и показывает, чем занят nyxar: думает, работает, ждет разрешения, радуется или устала от лимитов. По файлам он бегает глазами, правки печатает крыльями, после долгой работы танцует, а от скуки ловит светлячка. Если долго не печатать, засыпает вниз головой. На Новый год надевает колпак. Погладить можно мышью или через `/yux`, отключить в `f2`.
-- **Любая модель.** Claude (официальный SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, локальные Ollama и LM Studio, свой адрес. Модель и провайдер меняются на лету через `/model`.
-- **Голосовой ввод.** Зажмите `f4` и говорите: слова сразу появляются в поле ввода. Работает TinyASR от Telegram, 75 языков, речь распознается на вашем компьютере и никуда не уходит. Язык речи выбирается отдельно от языка интерфейса.
-- **Несколько моделей на одну задачу.** `/team добавь экспорт в CSV с тестами`: главная модель делит работу, остальные делают свои части одновременно, а она проверяет результат и собирает все вместе. Кто помогает, выбирается в `/team` без задачи, модели могут быть от разных провайдеров. Видно, чем занят каждый и сколько это стоит. Один файл двое сразу не правят, `/rewind` откатывает работу всей команды.
-- **Вход по аккаунту.** `/login` открывает браузер, вы входите в OpenRouter, и nyxar сам получает доступ. Ключ копировать не нужно. В одном аккаунте Claude, GPT, Gemini и бесплатные модели.
-- **Ключи в системном хранилище.** Для остальных провайдеров `/login` открывает страницу с ключами по `ctrl+o` и кладет ключ в Windows Credential Manager, macOS Keychain или Secret Service, а не в файл.
-- **Права под контролем.** Режимы ask, auto-edit, plan и bypass. Команда перед запуском видна целиком, длинную листают `pgup` и `pgdn`. Варианты ответа: разрешить один раз, разрешить на сессию, отклонить и объяснить, что делать вместо этого. О каждом файле вне папки проекта nyxar спрашивает отдельно, даже если его нужно только прочитать.
-- **История и откат.** Сессии хранятся локально в SQLite. Есть `/resume` с поиском, форк, `nyxar -c`. `/rewind` откатывает и файлы, и разговор к любому запросу.
-- **Деньги и контекст на виду.** Токены и стоимость считаются в реальном времени. Есть лимит бюджета, индикатор контекста и автосжатие.
-- **Лимиты пережидает сам.** Когда провайдер просит подождать, nyxar показывает обратный отсчет и повторяет запрос. `esc` прерывает ожидание.
-- **Код читается легко.** В ответах подсвечен синтаксис, в diff выделены слова, которые изменились.
-- **Скриншоты и картинки.** `ctrl+v` прикладывает картинку из буфера, `alt+s` делает снимок экрана, файл можно перетащить в окно. Большие картинки сами уменьшаются до размера, который примет модель.
-- **Вставка без сюрпризов.** Многострочный текст вставляется целиком и ничего не отправляет сам. Длинный сворачивается в метку, модель получает его полностью.
-- **Цвет показывает состояние.** Зеленый: готово. Красный: ошибка. Желтый: лимит, отказ или контекст почти заполнен. Рядом всегда есть знак `✓` `✗` `⚠`, так что с `NO_COLOR` все тоже понятно.
-- **Настройки под рукой.** `f2` открывает меню: язык (русский, английский, итальянский), тема, шесть палитр меток, голосовой ввод, горячие клавиши, модель, права, бюджет. Каждое изменение сразу сохраняется.
-- **Обновление на месте.** Когда выходит новая версия, nyxar показывает это над полем ввода. `/update` скачивает ее, ставит и возвращает вас в тот же разговор.
-- **Удобный ввод.** `@файл` с автодополнением, `!команда` в shell, многострочный ввод с отменой правок, история через `ctrl+r`, очередь сообщений. Сочетания клавиш работают и в русской раскладке.
-- **Расширяемость.** MCP-серверы, свои slash-команды из Markdown, хуки, профили, резервный провайдер.
-- **Для скриптов и CI.** `nyxar -p "..." --json`.
+- **Yux.** The bat sits next to the prompt and shows what nyxar is doing: thinking, working, waiting for permission, celebrating or worn out by rate limits. Yux scans files with its eyes, types edits with its wings, dances after a long job and chases a firefly when bored. Stop typing for a while and it falls asleep upside down. At New Year it puts on a hat. Pet it with the mouse or `/yux`, turn it off in `f2`.
+- **Any model.** Claude (official SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, local Ollama and LM Studio, or your own endpoint. Switch model and provider on the fly with `/model`.
+- **Voice input.** Hold `f4` and speak: the words appear in the prompt right away. It runs TinyASR by Telegram, 75 languages, and the speech is recognized on your computer and never leaves it. The speech language is set separately from the interface language.
+- **Several models on one task.** `/team add a CSV export with tests`: the main model splits the work, the others do their parts at the same time, and it checks the result and puts everything together. `/team` without a task picks who helps; the models can come from different providers. You see what each one is doing and what it costs. Two models never edit the same file at once, and `/rewind` undoes the work of the whole team.
+- **Sign in with an account.** `/login` opens the browser, you sign in to OpenRouter, and nyxar gets access by itself. There is no key to copy. One account covers Claude, GPT, Gemini and free models.
+- **Keys in the system keychain.** For the other providers, `/login` opens the page with the keys on `ctrl+o` and stores the key in Windows Credential Manager, macOS Keychain or Secret Service, not in a file.
+- **Permissions under control.** Modes: ask, auto-edit, plan and bypass. You see the whole command before it runs; `pgup` and `pgdn` scroll a long one. Your answers: allow once, allow for the session, or deny and explain what to do instead. nyxar asks separately about every file outside the project folder, even if it only needs to read it.
+- **History and undo.** Sessions are stored locally in SQLite. There is `/resume` with search, fork and `nyxar -c`. `/rewind` takes both the files and the conversation back to any request.
+- **Money and context in sight.** Tokens and cost are counted live. There is a budget limit, a context meter and auto-compact.
+- **Waits out rate limits.** When a provider asks to wait, nyxar shows a countdown and repeats the request. `esc` stops the wait.
+- **Code that is easy to read.** Answers have syntax colors, and diffs mark the words that changed.
+- **Screenshots and images.** `ctrl+v` attaches an image from the clipboard, `alt+s` takes a screenshot, and you can drop a file onto the window. Large images shrink to a size the model accepts.
+- **Pasting without surprises.** Multi-line text arrives whole and sends nothing by itself. A long paste folds into a label, and the model still gets all of it.
+- **Color shows the state.** Green: done. Red: failed. Yellow: a limit, a refusal, or the context is almost full. There is always a `✓` `✗` `⚠` sign next to it, so everything is clear with `NO_COLOR` too.
+- **Settings at hand.** `f2` opens a menu: language (English, Russian, Italian), theme, six palettes for the marks, voice input, shortcuts, model, permissions, budget. Every change is saved at once.
+- **Updates in place.** When a new version is out, nyxar says so above the prompt. `/update` downloads it, installs it and brings you back to the same conversation.
+- **Comfortable input.** `@file` with completion, `!command` for the shell, multi-line input with undo, history on `ctrl+r`, a message queue. Shortcuts also work in the Russian keyboard layout.
+- **Extensible.** MCP servers, your own slash commands in Markdown, hooks, profiles, a fallback provider.
+- **For scripts and CI.** `nyxar -p "..." --json`.
 
 <p align="center">
-  <img src="assets/screenshot-team.svg" alt="Команда: несколько моделей работают над одной задачей" width="820">
+  <img src="assets/screenshot-team.svg" alt="A team: several models work on one task" width="820">
 </p>
 
-Большую задачу nyxar может разделить между субагентами: до шести копий той же модели работают одновременно, а в чате видно, чем занята каждая и что она изменила. Одни только ищут и читают, другие меняют файлы с теми же правами, что и главный агент. nyxar запускает их сам, когда это полезно, или по просьбе: `/agents задача`.
+nyxar can split a big task between sub-agents: up to six copies of the same model work at the same time, and the chat shows what each one is doing and what it has changed. Some only search and read, others edit files with the same permissions as the main agent. nyxar starts them by itself when it helps, or when you ask: `/agents task`.
 
-Для самых сложных задач есть `/ultracode`: модель думает, сколько нужно, сама раздает работу субагентам, до двенадцати одновременно, и дает другим субагентам проверить результат. Субагенты работают с любой моделью. Токенов уходит заметно больше; вернуться к обычной работе можно через `/effort high`.
+For the hardest tasks there is `/ultracode`: the model thinks for as long as it needs, hands out work to up to twelve sub-agents at once, and has other sub-agents check the result. Sub-agents work with any model. This uses noticeably more tokens; `/effort high` takes you back to normal.
 
-`/btw` делит окно на две части: справа чат, где можно спрашивать о работе и коде, слева nyxar продолжает задачу. Ответ приходит сразу, ждать конца работы не нужно, и в контекст задачи этот разговор не попадает. `tab` или клик переключает между чатами, `esc` закрывает правый; следующий `/btw` откроет его с того же места.
-
-<p align="center">
-  <img src="assets/screenshot-btw.svg" alt="Чат сбоку: вопрос по коду, пока nyxar работает над задачей" width="820">
-</p>
+`/btw` splits the window in two: on the right, a chat where you can ask about the work and the code; on the left, nyxar carries on with the task. The answer comes right away, without waiting for the task to finish, and this conversation stays out of the task's context. `tab` or a click switches between the chats, `esc` closes the right one, and the next `/btw` opens it where you left off.
 
 <p align="center">
-  <img src="assets/screenshot-models.svg" alt="Выбор модели" width="49%">
-  <img src="assets/screenshot-permission.svg" alt="Запрос разрешения" width="49%">
+  <img src="assets/screenshot-btw.svg" alt="A side chat: a question about the code while nyxar works on the task" width="820">
 </p>
 
 <p align="center">
-  <img src="assets/screenshot-attach.svg" alt="Скриншот и длинная вставка в поле ввода" width="820">
+  <img src="assets/screenshot-models.svg" alt="Choosing a model" width="49%">
+  <img src="assets/screenshot-permission.svg" alt="A permission request" width="49%">
 </p>
 
 <p align="center">
-  <img src="assets/screenshot-settings.svg" alt="Меню настроек" width="620">
+  <img src="assets/screenshot-attach.svg" alt="A screenshot and a long paste in the prompt" width="820">
 </p>
 
-## Установка
+<p align="center">
+  <img src="assets/screenshot-settings.svg" alt="The settings menu" width="620">
+</p>
 
-**Windows** (PowerShell). Ставит nyxar в PATH и создает ярлык в меню Пуск:
+The screenshots are real frames from nyxar's renderer with staged example content.
+
+## Installation
+
+**Windows** (PowerShell). Adds nyxar to PATH and creates a Start menu shortcut:
 
 ```powershell
 irm https://raw.githubusercontent.com/user110611/nyxar/main/install.ps1 | iex
@@ -89,122 +97,122 @@ irm https://raw.githubusercontent.com/user110611/nyxar/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/user110611/nyxar/main/install.sh | sh
 ```
 
-**Из исходников** (нужен свежий stable Rust, https://rustup.rs):
+**From source** (needs a recent stable Rust, https://rustup.rs):
 
 ```sh
 cargo install --git https://github.com/user110611/nyxar nyxar --locked
 ```
 
-Готовые архивы для Windows, Linux (x86_64, arm64) и macOS (Intel, Apple Silicon) лежат на странице [Releases](https://github.com/user110611/nyxar/releases).
+Ready-made archives for Windows, Linux (x86_64, arm64) and macOS (Intel, Apple Silicon) are on the [Releases](https://github.com/user110611/nyxar/releases) page.
 
-## Быстрый старт
+## Quick start
 
 ```sh
-nyxar                                   # интерактивный режим; при первом запуске откроется /login
-nyxar -c                                # продолжить последнюю сессию в этой папке
-nyxar -p "объясни src/main.rs"          # один запрос без интерфейса
-nyxar -p "найди TODO" --json            # события в JSON для скриптов и CI
-nyxar -p "добавь тесты" --team          # задачу делают все модели из team
-nyxar login                             # войти в OpenRouter через браузер
-nyxar doctor                            # проверить ключи, сеть и MCP
-nyxar update                            # обновиться до последней версии
+nyxar                                   # interactive mode; the first start opens /login
+nyxar -c                                # continue the last session in this folder
+nyxar -p "explain src/main.rs"          # one request, no interface
+nyxar -p "find TODO" --json             # JSON events for scripts and CI
+nyxar -p "add tests" --team             # all models from team do the task
+nyxar login                             # sign in to OpenRouter in the browser
+nyxar doctor                            # check keys, network and MCP
+nyxar update                            # update to the latest version
 ```
 
-Проще всего начать так: `/login`, «OpenRouter», войти в браузере. nyxar сразу включит бесплатные модели, другую можно выбрать в `/model`. Платные модели списывают деньги с баланса OpenRouter. Если nyxar работает на сервере по SSH, откройте ссылку на своем компьютере и вставьте код с той страницы.
+The easiest way to start: `/login`, "OpenRouter", sign in in the browser. nyxar turns on the free models right away; pick another one in `/model`. Paid models are charged to your OpenRouter balance. If nyxar runs on a server over SSH, open the link on your own computer and paste the code from that page.
 
-Для Claude напрямую нужен ключ API из Claude Console, вход через `ant auth login` или переменная `ANTHROPIC_API_KEY`. Войти по подписке Claude Pro или Max нельзя: Anthropic не разрешает это сторонним программам.
-
-<p align="center">
-  <img src="assets/screenshot-signin.svg" alt="Вход в OpenRouter через браузер" width="820">
-</p>
-
-## Голосовой ввод
+To use Claude directly you need an API key from the Claude Console, a sign-in with `ant auth login`, or the `ANTHROPIC_API_KEY` variable. You cannot sign in with a Claude Pro or Max subscription: Anthropic does not allow third-party programs to do that.
 
 <p align="center">
-  <img src="assets/screenshot-voice.svg" alt="Голосовой ввод: Юкс слушает, слова появляются в поле ввода" width="820">
+  <img src="assets/screenshot-signin.svg" alt="Signing in to OpenRouter in the browser" width="820">
 </p>
 
-Зажмите `f4`, скажите, что нужно сделать, и отпустите. Если нажать коротко, запись идет до следующего нажатия. То же делает кнопка «Голос» под полем ввода. `enter` во время записи сразу отправляет запрос, `esc` убирает сказанное.
+## Voice input
 
-При первом нажатии nyxar предложит скачать модель языка, 30–40 МБ с huggingface.co. Дальше интернет для распознавания не нужен. Язык выбирается в `/voice` или в `f2`, клавиша тоже. На Linux для записи нужна одна из программ `parec`, `arecord` или `rec`.
+<p align="center">
+  <img src="assets/screenshot-voice.svg" alt="Voice input: Yux listens, the words appear in the prompt" width="820">
+</p>
 
-Некоторые терминалы не сообщают, что клавишу отпустили. Там запись идет, пока клавиша повторяется, или до второго нажатия.
+Hold `f4`, say what needs to be done, and let go. After a short press, recording goes on until the next press. The "Voice" button under the prompt does the same. While recording, `enter` sends the request right away and `esc` discards what you said.
 
-## Клавиши
+On the first press nyxar offers to download the model for your language, 30–40 MB from huggingface.co. After that, recognition needs no internet. The language is set in `/voice` or `f2`, and so is the key. On Linux, recording needs one of these programs: `parec`, `arecord` or `rec`.
 
-Любое сочетание с `ctrl`, `alt` или `f1`–`f12` из списка ниже, кроме `ctrl+v`, `ctrl+c` и `ctrl+j`, можно сменить в `/keys`.
+Some terminals do not report that a key was released. There, recording goes on while the key repeats, or until the second press.
 
-| Клавиша | Действие |
+## Keys
+
+Any shortcut below with `ctrl`, `alt` or `f1`–`f12`, except `ctrl+v`, `ctrl+c` and `ctrl+j`, can be changed in `/keys`.
+
+| Key | Action |
 |---|---|
-| `enter` | отправить; пока nyxar работает, сообщение встает в очередь |
-| `shift+enter`, `alt+enter`, `ctrl+j`, `\` и `enter` | новая строка |
-| `ctrl+v` | вставить; длинный текст свернется, повторная вставка развернет его |
-| `ctrl+v` или `alt+v` | приложить картинку из буфера обмена |
-| `f4` | зажать и говорить |
-| `alt+s` | сделать скриншот и приложить |
-| `alt+c` | скопировать последний ответ |
-| `ctrl+z`, `ctrl+y` | отменить и вернуть правку в поле ввода |
-| `shift+tab` | режим: ask → auto-edit → auto-accept → plan |
-| `esc` | закрыть окошко команды, прервать; на пустом вводе — откат (`/rewind`) |
-| `ctrl+r` | поиск по истории ввода |
-| `ctrl+o` | развернуть diff, вывод, вставки и размышления |
-| `ctrl+t` | список задач |
-| `/btw`, `tab` | открыть чат сбоку; перейти из одного чата в другой |
-| `@путь` | приложить файл или картинку |
-| `!команда` | выполнить в shell; вывод уйдет в следующий запрос |
-| колесо, `pgup`, `pgdn` | листать разговор |
-| протянуть мышью | выделить текст и скопировать его |
-| двойной, тройной клик | скопировать слово, абзац |
-| `f1`, `f2` | справка и настройки |
+| `enter` | send; while nyxar works, the message joins the queue |
+| `shift+enter`, `alt+enter`, `ctrl+j`, `\` then `enter` | new line |
+| `ctrl+v` | paste; long text folds, pasting it again unfolds it |
+| `ctrl+v` or `alt+v` | attach an image from the clipboard |
+| `f4` | hold and speak |
+| `alt+s` | take a screenshot and attach it |
+| `alt+c` | copy the last answer |
+| `ctrl+z`, `ctrl+y` | undo and redo an edit in the prompt |
+| `shift+tab` | mode: ask → auto-edit → auto-accept → plan |
+| `esc` | close the command box, interrupt; on an empty prompt, go back (`/rewind`) |
+| `ctrl+r` | search the input history |
+| `ctrl+o` | expand diffs, output, pastes and thinking |
+| `ctrl+t` | task list |
+| `/btw`, `tab` | open the side chat; switch between the chats |
+| `@path` | attach a file or an image |
+| `!command` | run in the shell; the output goes into the next request |
+| wheel, `pgup`, `pgdn` | scroll the conversation |
+| drag with the mouse | select text and copy it |
+| double, triple click | copy a word, a paragraph |
+| `f1`, `f2` | help and settings |
 
-Выделенный текст попадает в буфер обмена, как только отпустить кнопку: без отступов, рамок и номеров строк, а перенесенные по ширине окна строки склеиваются обратно. Если тянуть к верхнему краю чата или ниже нижнего, он листается. `ctrl+c` копирует выделенное еще раз, `esc` снимает выделение. Выделить что угодно средствами самого терминала можно с зажатым `shift`; отдать ему мышь совсем — в `f2`, «Мышь».
+Selected text lands in the clipboard as soon as you release the button: no indents, borders or line numbers, and lines wrapped to fit the window are joined back together. Drag to the top edge of the chat or below the bottom one and it scrolls. `ctrl+c` copies the selection again, `esc` clears it. Hold `shift` to select anything with the terminal itself; to hand the mouse over to the terminal for good, use "Mouse" in `f2`.
 
-## Команды
+## Commands
 
 `/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
 
-Для выбора хватает первых букв: `/effort hi`, `/mode pl`, `/model qw`. Без уточнения `/effort`, `/mode`, `/lang` и `/profile` показывают список. Выбранная модель остается во всех чатах и после перезапуска.
+The first letters are enough to choose: `/effort hi`, `/mode pl`, `/model qw`. On their own, `/effort`, `/mode`, `/lang` and `/profile` show a list. The chosen model stays in every chat and after a restart.
 
-Ответ команды и вывод `!команды` появляются в окошке над полем ввода и остаются на виду, пока nyxar пишет. `esc` или следующая команда закрывает его, длинный вывод листается колесом или `pgup`, `pgdn`.
+The answer to a command and the output of `!command` appear in a box above the prompt and stay in sight while nyxar writes. `esc` or the next command closes it; scroll long output with the wheel or `pgup`, `pgdn`.
 
-Свои команды пишутся как Markdown-файлы в `.nyxar/commands/имя.md` (в проекте) или в папке конфига `commands/`. `$ARGUMENTS` заменяется текстом после команды.
+Your own commands are Markdown files in `.nyxar/commands/name.md` (in the project) or in the `commands/` folder of the config directory. `$ARGUMENTS` is replaced with the text after the command.
 
-## Конфигурация
+## Configuration
 
-Основное меняется в меню `f2`. Остальное — в файле: его открывает «Файл настроек» в том же меню, а путь показывает `nyxar config`. Сохраненные изменения применяются сразу, перезапуск нужен только MCP-серверам. Пример:
+Most things are in the `f2` menu. The rest is in a file: "Config file" in the same menu opens it, and `nyxar config` shows its path. Saved changes apply at once; only MCP servers need a restart. An example:
 
 ```toml
 provider = "anthropic"
 model = "claude-opus-5-5"
 effort = "high"                # low | medium | high | xhigh | max | ultracode
 permission_mode = "ask"        # ask | auto | plan | bypass
-language = "ru"                # ru, en или it
+language = "en"                # en, ru or it
 palette = "traffic"            # traffic | neon | acid | amber | classic | soft
 budget_usd = 5.0
-temperature = 0.7              # от 0 до 2; Claude ее не принимает
+temperature = 0.7              # from 0 to 2; Claude does not accept it
 allow_commands = ["cargo test", "git status"]
-allow_folders = ["../shared"]   # папки вне проекта, о которых не нужно спрашивать
+allow_folders = ["../shared"]   # folders outside the project that need no question
 fallback_provider = "openrouter"
 fallback_model = "anthropic/claude-sonnet-5-5"
-small_model = "claude-haiku-5-5"   # для названий сессий
-team = ["openai/gpt-5.1", "openrouter/google/gemini-2.5-pro"]   # кто помогает по /team
-mouse = true                   # прокрутка колесом и выделение текста
-paste_lines = 5                # вставки длиннее сворачиваются; 0 — никогда
-check_updates = true           # узнавать о новых версиях
-pet = true                     # летучая мышь Юкс рядом с полем ввода
-voice = true                   # голосовой ввод
-voice_language = "uk"          # язык речи; без записи — как у интерфейса
+small_model = "claude-haiku-5-5"   # for session titles
+team = ["openai/gpt-5.1", "openrouter/google/gemini-2.5-pro"]   # who helps with /team
+mouse = true                   # wheel scrolling and text selection
+paste_lines = 5                # longer pastes fold; 0 means never
+check_updates = true           # look for new versions
+pet = true                     # Yux the bat next to the prompt
+voice = true                   # voice input
+voice_language = "uk"          # speech language; without it, same as the interface
 
-[keys]                         # свои горячие клавиши, все названия показывает /keys
+[keys]                         # your own shortcuts; /keys shows all the names
 voice = "ctrl+space"
 
-[context_windows]              # размер контекста, если nyxar его не знает
-qwen3 = 32768                  # начало имени модели = токены
+[context_windows]              # context size, if nyxar does not know it
+qwen3 = 32768                  # start of the model name = tokens
 
-[max_tokens]                   # самый длинный ответ; без записи — сколько разрешит провайдер
+[max_tokens]                   # the longest answer; without it, what the provider allows
 qwen3 = 8192
 
-[prices]                       # доллары за миллион токенов: [вход, выход]
+[prices]                       # dollars per million tokens: [input, output]
 "deepseek/deepseek-chat" = [0.27, 1.10]
 
 [profiles.cheap]
@@ -220,53 +228,26 @@ env = { GITHUB_TOKEN = "..." }
 post_tool = ["cargo fmt"]
 ```
 
-В команде каждая модель тратит свои токены, поэтому задача с `/team` стоит дороже обычной. `budget_usd` считает расходы всех вместе. Права у команды общие: режим тот же, а в вопросе видно, какая модель спрашивает.
+In a team every model spends its own tokens, so a `/team` task costs more than a normal one. `budget_usd` counts the spending of all of them together. The team shares its permissions: the mode is the same, and each question shows which model is asking.
 
-О новых версиях nyxar узнает у GitHub при запуске и потом раз в час. В запросе нет ничего, кроме версии самого nyxar, и без команды `/update` ничего не ставится. Проверка отключается в `f2`.
+nyxar asks GitHub about new versions at startup and then once an hour. The request holds nothing but nyxar's own version, and nothing is installed without `/update`. Turn the check off in `f2`.
 
-Команда из `allow_commands` проходит без вопроса, только если она одна: с `&`, `|`, `;`, скобками, перенаправлением или переносом строки nyxar все равно спросит. Песочницы нет: разрешенная команда работает с вашими правами и видит те же файлы, что и вы. В режиме bypass (auto-accept) вопросов нет совсем.
+A command from `allow_commands` runs without a question only if it stands alone: with `&`, `|`, `;`, brackets, redirection or a line break nyxar still asks. There is no sandbox: an approved command runs with your rights and sees the same files as you do. In bypass mode (auto-accept) there are no questions at all.
 
-Переменная `NYXAR_HOME` задает папку, где лежат и конфиг, и сессии.
+The `NYXAR_HOME` variable sets the folder that holds both the config and the sessions.
 
-Инструкции для проекта nyxar берет из `NYXAR.md` или `AGENTS.md` (на пути от корня репозитория до текущей папки) и из глобального `NYXAR.md` в папке конфига.
+nyxar takes project instructions from `NYXAR.md` or `AGENTS.md` (on the way from the repository root to the current folder) and from the global `NYXAR.md` in the config directory.
 
-## English
-
-[Nyxar CLI](https://user110611.github.io/nyxar/en/) is an agentic coding CLI for any LLM, written in Rust. It reads and edits files, runs commands and searches your project. It asks before every risky step.
-
-- Works with Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible endpoint. Switch models live with `/model`.
-- Several models on one task: with `/team add a CSV export with tests` the active model splits the work, the others do their parts at the same time, and it checks the result. `/team` alone picks who helps, from any provider.
-- `/ultracode` for the hardest tasks: the most thinking, up to twelve sub-agents at once, and fresh ones that check the result.
-- Voice input: hold `f4` and speak. Speech is recognized on your computer with TinyASR by Telegram, in 75 languages; pick yours with `/voice`. Move any shortcut to another key with `/keys`.
-- Sign in with an account: `/login` or `nyxar login` opens OpenRouter in the browser, and there is no key to copy. Keys of the other providers live in the system keychain.
-- Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain. Files outside the project folder always need your approval, even to be read. There is no sandbox: an approved command runs with your own rights.
-- Local SQLite sessions with search, fork and `nyxar -c`. `/rewind` restores both files and conversation.
-- Live token and cost tracking, budget limit, context meter, auto-compact.
-- Waits out rate limits with a countdown and tries again.
-- Syntax colors in code, changed words marked in diffs, six palettes for the state colors.
-- Screenshots and images: `ctrl+v` attaches the clipboard image, `alt+s` takes a screenshot, or drop a file onto the window.
-- Multi-line pastes arrive whole and send nothing by themselves; long ones fold into a label.
-- Settings menu on `f2`, help on `f1`.
-- Yux the bat sits next to the prompt and acts out what nyxar is doing; a click or `/yux` pets the bat.
-- Color marks the state: green for done, red for failed, yellow for limits.
-- `/update` installs a new version and brings you back to the same session.
-- `@file` mentions, `!shell`, undo, input history, message queue.
-- MCP servers, custom Markdown slash commands, hooks, profiles, fallback provider. Headless mode: `nyxar -p "..." --json`.
-
-Install on Windows: `irm https://raw.githubusercontent.com/user110611/nyxar/main/install.ps1 | iex`. On macOS or Linux: `curl -fsSL https://raw.githubusercontent.com/user110611/nyxar/main/install.sh | sh`. From source: `cargo install --git https://github.com/user110611/nyxar nyxar --locked`.
-
-Screenshots are real frames from nyxar's renderer with staged example content (`cargo test -p nyxar screenshots` with `NYXAR_SCREENSHOTS=1`).
-
-## Статистика
+## Star history
 
 <a href="https://star-history.com/#user110611/nyxar&Date">
   <img src="https://api.star-history.com/svg?repos=user110611/nyxar&type=Date&theme=dark" alt="Star history" width="600">
 </a>
 
-## Участие
+## Contributing
 
-Баги и идеи — в [Issues](https://github.com/user110611/nyxar/issues). Как собрать и прислать изменения, описано в [CONTRIBUTING.md](CONTRIBUTING.md). Об уязвимостях пишите по инструкции из [SECURITY.md](SECURITY.md).
+Bugs and ideas go to [Issues](https://github.com/user110611/nyxar/issues). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build nyxar and send changes (in Russian). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-## Лицензия
+## License
 
-Все права защищены, условия в файле [LICENSE](LICENSE). Коротко: nyxar бесплатный, код можно читать, собирать и менять для себя, делать форк на GitHub и присылать pull request. Переносить код в другие проекты, продавать его или выдавать за свой без письменного разрешения нельзя. Версии до 0.4.1 включительно вышли под MIT. Чужой код внутри nyxar и его лицензии перечислены в [THIRD-PARTY.md](THIRD-PARTY.md).
+All rights reserved; the terms are in [LICENSE](LICENSE). In short: nyxar is free, and you may read, build and change the code for yourself, fork it on GitHub and send pull requests. You may not move the code into other projects, sell it or pass it off as your own without written permission. Versions up to and including 0.4.1 were released under MIT. Third-party code inside nyxar and its licenses are listed in [THIRD-PARTY.md](THIRD-PARTY.md).
