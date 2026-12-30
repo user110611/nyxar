@@ -250,8 +250,7 @@ impl Provider for OpenAiProvider {
                     model = m.to_string();
                 }
                 if v["usage"].is_object() {
-                    usage.input_tokens = v["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
-                    usage.output_tokens = v["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+                    usage = usage_of(&v["usage"]);
                 }
                 let Some(choice) = v["choices"].get(0) else { continue };
                 let delta = &choice["delta"];
@@ -371,9 +370,35 @@ impl Provider for OpenAiProvider {
     }
 }
 
+/// What an answer used. `prompt_tokens` counts the cached ones too, and those
+/// cost less. DeepSeek has its own name for them.
+fn usage_of(u: &Value) -> Usage {
+    let n = |v: &Value| v.as_u64();
+    let prompt = n(&u["prompt_tokens"]).unwrap_or(0);
+    let cached = n(&u["prompt_tokens_details"]["cached_tokens"]).or(n(&u["prompt_cache_hit_tokens"])).unwrap_or(0).min(prompt);
+    Usage {
+        input_tokens: prompt - cached,
+        output_tokens: n(&u["completion_tokens"]).unwrap_or(0),
+        cache_read_tokens: cached,
+        cache_write_tokens: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_input_is_counted_apart() {
+        let of = |u: Value| {
+            let u = usage_of(&u);
+            (u.input_tokens, u.cache_read_tokens, u.output_tokens, u.context_tokens())
+        };
+        assert_eq!(of(json!({"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 900}})), (100, 900, 50, 1050));
+        assert_eq!(of(json!({"prompt_tokens": 1000, "completion_tokens": 50, "prompt_cache_hit_tokens": 640})), (360, 640, 50, 1050));
+        assert_eq!(of(json!({"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": null})), (1000, 0, 50, 1050));
+        assert_eq!(of(json!({"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 99}})), (0, 10, 0, 10));
+    }
 
     #[test]
     fn translates_tool_round_trip() {

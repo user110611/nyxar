@@ -6,6 +6,9 @@ use std::sync::RwLock;
 /// Set in the config: input and output price, by the start of the model name.
 static PRICES: RwLock<BTreeMap<String, [f64; 2]>> = RwLock::new(BTreeMap::new());
 
+/// Set in the config: the price of input from the cache, found the same way.
+static CACHE_PRICES: RwLock<BTreeMap<String, f64>> = RwLock::new(BTreeMap::new());
+
 #[derive(Debug, Clone)]
 pub struct ModelInfo {
     pub id: String,
@@ -40,12 +43,13 @@ pub fn anthropic_models(provider: &str) -> Vec<ModelInfo> {
 }
 
 /// Takes over the prices from the config.
-pub fn set_prices(prices: &BTreeMap<String, [f64; 2]>) {
+pub fn set_prices(prices: &BTreeMap<String, [f64; 2]>, cache_prices: &BTreeMap<String, f64>) {
     *PRICES.write().unwrap_or_else(|e| e.into_inner()) = prices.clone();
+    *CACHE_PRICES.write().unwrap_or_else(|e| e.into_inner()) = cache_prices.clone();
 }
 
 /// The configured price of a model: the longest key that its name starts with.
-pub fn own_price(prices: &BTreeMap<String, [f64; 2]>, model: &str) -> Option<[f64; 2]> {
+pub fn own_price<T: Copy>(prices: &BTreeMap<String, T>, model: &str) -> Option<T> {
     let bare = model.rsplit('/').next().unwrap_or(model);
     let own = prices.iter().filter(|(k, _)| model.starts_with(k.as_str()) || bare.starts_with(k.as_str()));
     own.max_by_key(|(k, _)| k.len()).map(|(_, p)| *p)
@@ -68,4 +72,19 @@ pub fn price_per_mtok(model: &str) -> Option<(f64, f64)> {
         "claude-haiku-5-5" => (0.10, 0.50),
         _ => return None,
     })
+}
+
+/// The price of a million input tokens that the provider had in its cache.
+/// Without one in the config it is a share of the input price: most providers
+/// ask for about a tenth.
+pub fn cache_price_per_mtok(model: &str) -> Option<f64> {
+    if let Some(own) = own_price(&CACHE_PRICES.read().unwrap_or_else(|e| e.into_inner()), model) {
+        return Some(own);
+    }
+    let share = match model {
+        "claude-fable-5-2" => 0.025,
+        "claude-opus-5-5" | "claude-sonnet-5-5" => 0.05,
+        _ => 0.1,
+    };
+    price_per_mtok(model).map(|(input, _)| input * share)
 }

@@ -408,6 +408,12 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     right.extend(th.bar(frac, 8, full));
     let bar = bar..right.len();
     right.push(Span::styled(format!(" {}", tokens(s.context)), full.unwrap_or(th.dim())));
+    // The price is for all requests together, each with the whole conversation
+    // in it, and not for the context beside it.
+    let all = s.tokens_in + s.tokens_out;
+    if width >= 100 && all > s.context {
+        right.push(Span::styled(format!("  {} {}", tr("total", "всего"), tokens(all)), th.faint()));
+    }
     let spent = app.cfg.budget_usd.and_then(|b| th.limit(s.cost / b, 0.8, 1.0));
     right.push(Span::styled(format!("  ${:.2} ", s.cost), spent.unwrap_or(th.text())));
     let wide = |v: &[Span]| v.iter().map(|s| s.content.width()).sum::<usize>();
@@ -1535,6 +1541,12 @@ mod tests {
             assert!(text.contains("Cydonia") && text.trim_end().ends_with("$12.34"), "{text}");
             assert_eq!(text.contains("Cydonia-24B-v4.3-heretic-v2.Q4_K_M"), w >= 80, "{text}");
             assert_eq!(text.contains("A long talk"), w >= 160, "{text}");
+        }
+        app.status.tokens_in = 32_426_764;
+        for (w, there) in [(80, false), (120, true)] {
+            let text: String = status_line(&app, w).spans.iter().map(|s| s.content.to_string()).collect();
+            println!("{text}|");
+            assert!(text.width() == w && text.contains("total 32.4M  $12.34") == there, "{text}");
         }
         app.status.model = "gpt-5".into();
         let text: String = status_line(&app, 80).spans.iter().map(|s| s.content.to_string()).collect();

@@ -283,6 +283,9 @@ pub struct Status {
     pub context: u64,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// How many of the input tokens came from the cache of the provider. Not
+    /// known for a session from an earlier start.
+    pub tokens_cached: Option<u64>,
 }
 
 pub struct App {
@@ -441,7 +444,7 @@ impl App {
         i18n::set_language(&cfg.language);
         let theme = Theme::of(&cfg);
         nyxar_core::set_limits(&cfg.context_windows, &cfg.max_tokens);
-        nyxar_core::set_prices(&cfg.prices);
+        nyxar_core::set_prices(&cfg.prices, &cfg.cache_prices);
         let mut notice = None;
         let provider = match make_provider(&cfg, &cfg.provider) {
             Ok(p) => p,
@@ -473,6 +476,7 @@ impl App {
             context: 0,
             tokens_in: 0,
             tokens_out: 0,
+            tokens_cached: Some(0),
         };
         let mut app = Self {
             branch: nyxar_core::prompt::git_branch(&cwd),
@@ -650,8 +654,9 @@ impl App {
             self.cfg.keys = new.keys.clone();
             self.read_keys();
         }
-        if self.cfg.prices != new.prices {
+        if (&self.cfg.prices, &self.cfg.cache_prices) != (&new.prices, &new.cache_prices) {
             self.cfg.prices = new.prices.clone();
+            self.cfg.cache_prices = new.cache_prices.clone();
             self.reprice();
         }
         for id in settings::all().into_iter().filter(|id| !id.is_per_model()) {
@@ -1760,10 +1765,10 @@ impl App {
     /// Applies the prices, also to what this session has used so far.
     fn reprice(&mut self) {
         let Ok(mut a) = self.agent.try_lock() else {
-            nyxar_core::set_prices(&self.cfg.prices);
+            nyxar_core::set_prices(&self.cfg.prices, &self.cfg.cache_prices);
             return self.notice(tr("The new price counts from the next turn.", "Новая цена действует со следующего запроса."));
         };
-        let by = a.reprice(&self.cfg.prices);
+        let by = a.reprice(&self.cfg.prices, &self.cfg.cache_prices);
         drop(a);
         self.status.cost += by;
         if let Some(id) = &self.session_id {
@@ -1782,7 +1787,7 @@ impl App {
             settings::Id::Mode => self.set_mode(PermissionMode::parse(&self.cfg.permission_mode)),
             settings::Id::Effort => self.set_effort(value),
             settings::Id::Answer | settings::Id::Window => nyxar_core::set_limits(&self.cfg.context_windows, &self.cfg.max_tokens),
-            settings::Id::PriceIn | settings::Id::PriceOut => self.reprice(),
+            settings::Id::PriceIn | settings::Id::PriceCached | settings::Id::PriceOut => self.reprice(),
             settings::Id::Fallback => self.fallback = make_fallback(&self.cfg),
             // A running turn keeps its own copy; the next one gets the new values.
             _ => {}
@@ -1999,6 +2004,7 @@ impl App {
         self.status.cost = meta.cost_usd;
         self.status.tokens_in = meta.input_tokens;
         self.status.tokens_out = meta.output_tokens;
+        self.status.tokens_cached = None;
         self.input.chips.images = self.input.chips.images.max(count_images(&messages));
         self.rebuild_entries(&messages);
         self.notice(format!("Resumed: {}", if meta.title.is_empty() { "untitled session" } else { &meta.title }));
@@ -2646,6 +2652,7 @@ impl App {
     pub fn count_usage(&mut self, turn: &Usage, cost: f64) {
         self.status.tokens_in += turn.input_tokens + turn.cache_read_tokens + turn.cache_write_tokens;
         self.status.tokens_out += turn.output_tokens;
+        self.status.tokens_cached = self.status.tokens_cached.map(|n| n + turn.cache_read_tokens);
         if let Some(id) = &self.session_id {
             let _ = self.store.add_usage(id, turn.input_tokens + turn.cache_read_tokens, turn.output_tokens, cost);
         }
@@ -2802,6 +2809,7 @@ impl App {
                 self.status.context = 0;
                 self.status.tokens_in = 0;
                 self.status.tokens_out = 0;
+                self.status.tokens_cached = Some(0);
                 self.entries = vec![Entry::Banner];
             }
             "fork" => match &self.session_id {
@@ -2860,6 +2868,10 @@ impl App {
                     s.cost,
                     if nyxar_providers::price_per_mtok(&s.model).is_none() { " (no price known for this model: set it in f2)" } else { "" }
                 ));
+                if let Some(n) = self.status.tokens_cached.filter(|n| *n > 0) {
+                    self.notice(format!("Of the input, {} tokens came from the provider's cache, at a lower price.", crate::text::tokens(n)));
+                }
+                self.notice("Every request sends the whole conversation again, so the total is larger than the context.");
             }
             "usage" => {
                 let rows = self.store.usage_by_day(30).unwrap_or_default();
@@ -3404,10 +3416,12 @@ mod tests {
         app.pick(PickKind::Model, item).await;
         app.apply_setting(settings::Id::PriceIn, "0.048").unwrap();
         app.apply_setting(settings::Id::PriceOut, "0.288").unwrap();
+        app.apply_setting(settings::Id::PriceCached, "0.0045").unwrap();
 
         let next = Config::load_from(&path).unwrap();
         assert_eq!((next.provider.as_str(), next.model.as_str()), ("lmstudio", "maker/second"));
         assert_eq!((settings::Id::PriceIn.get(&next), settings::Id::PriceOut.get(&next)), ("0.048".into(), "0.288".into()));
+        assert_eq!(settings::Id::PriceCached.get(&next), "0.0045");
 
         // New chats and old ones go on with it.
         let old = app.store.create_session("", "", "ollama", "first").unwrap();

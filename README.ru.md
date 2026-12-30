@@ -215,6 +215,9 @@ qwen3 = 8192
 [prices]                       # доллары за миллион токенов: [вход, выход]
 "deepseek/deepseek-chat" = [0.27, 1.10]
 
+[cache_prices]                 # то же для входа из кэша провайдера
+"deepseek/deepseek-chat" = 0.07
+
 [profiles.cheap]
 model = "claude-haiku-5-5"
 effort = "low"

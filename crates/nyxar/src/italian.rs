@@ -269,7 +269,15 @@ pub const PHRASES: &[(&str, &str)] = &[
     ("Longest answer", "Risposta max"),
     ("Context window", "Contesto"),
     ("Input price", "Prezzo input"),
+    ("Cached input price", "Prezzo input cache"),
     ("Output price", "Prezzo output"),
+    ("total", "totale"),
+    ("Of the input, {} tokens came from the provider's cache, at a lower price.", "Dell'ingresso, {} token vengono dalla cache del provider, a prezzo ridotto."),
+    ("Every request sends the whole conversation again, so the total is larger than the context.", "Ogni richiesta invia di nuovo tutta la conversazione, quindi il totale supera il contesto."),
+    (
+        "Dollars per million input tokens that the provider still had in its cache: most of a long chat. Empty: a tenth of the input price for most models.",
+        "Dollari per milione di token in ingresso già nella cache del provider: la maggior parte in una chat lunga. Vuoto: per quasi tutti i modelli un decimo del prezzo input.",
+    ),
     ("not set", "non impostato"),
     ("Enter dollars per million tokens, such as 3 or 0.15", "Inserisci i dollari per milione di token, ad esempio 3 o 0.15"),
     (

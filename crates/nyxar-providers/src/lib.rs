@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use anthropic::AnthropicProvider;
-pub use catalog::{ModelInfo, anthropic_models, own_price, price_per_mtok, set_prices};
+pub use catalog::{ModelInfo, anthropic_models, cache_price_per_mtok, own_price, price_per_mtok, set_prices};
 pub use limits::{answer_tokens, asked_wait, context_window, for_model, is_limit, is_temporary, set_limits};
 pub use openai::OpenAiProvider;
 
@@ -66,6 +66,7 @@ pub enum StopReason {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Usage {
+    /// Without those read from or written to the cache.
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,

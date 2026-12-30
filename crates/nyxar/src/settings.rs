@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use nyxar_config::Config;
-use nyxar_core::{PermissionMode, for_model, own_price, price_per_mtok};
+use nyxar_core::{PermissionMode, cache_price_per_mtok, for_model, own_price, price_per_mtok};
 
 use crate::i18n::{self, tr};
 
@@ -28,6 +28,7 @@ pub enum Id {
     Answer,
     Window,
     PriceIn,
+    PriceCached,
     PriceOut,
     Temperature,
     Fallback,
@@ -53,7 +54,7 @@ pub enum Kind {
 pub const SECTIONS: [&[Id]; 5] = [
     &[Id::Language, Id::Theme, Id::Palette, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates, Id::Shortcuts],
     &[Id::Voice, Id::VoiceLanguage, Id::VoiceKey],
-    &[Id::Model, Id::Answer, Id::Window, Id::PriceIn, Id::PriceOut, Id::Effort, Id::Temperature, Id::Fallback, Id::Team, Id::SmallModel, Id::Keys],
+    &[Id::Model, Id::Answer, Id::Window, Id::PriceIn, Id::PriceCached, Id::PriceOut, Id::Effort, Id::Temperature, Id::Fallback, Id::Team, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
     &[Id::File],
 ];
@@ -96,16 +97,21 @@ fn set_for_model(map: &mut std::collections::BTreeMap<String, u64>, model: &str,
     Ok(())
 }
 
+/// Reads dollars per million tokens. Empty means none.
+fn dollars(value: &str) -> Result<Option<f64>> {
+    let amount = value.trim_start_matches('$').trim().replace(',', ".");
+    match amount.parse::<f64>() {
+        _ if amount.is_empty() => Ok(None),
+        Ok(p) if p >= 0.0 && p.is_finite() => Ok(Some(p)),
+        _ => bail!(tr("Enter dollars per million tokens, such as 3 or 0.15", "Введите доллары за миллион токенов, например 3 или 0.15")),
+    }
+}
+
 /// Sets one of the two prices of the active model. Empty: back to the known price.
 fn set_price(c: &mut Config, side: usize, value: &str) -> Result<()> {
-    let amount = value.trim_start_matches('$').trim().replace(',', ".");
-    if amount.is_empty() {
+    let Some(price) = dollars(value)? else {
         c.prices.remove(&c.model);
         return Ok(());
-    }
-    let price = match amount.parse::<f64>() {
-        Ok(p) if p >= 0.0 && p.is_finite() => p,
-        _ => bail!(tr("Enter dollars per million tokens, such as 3 or 0.15", "Введите доллары за миллион токенов, например 3 или 0.15")),
     };
     let known = || price_per_mtok(&c.model).map_or([0.0; 2], |(i, o)| [i, o]);
     let mut both = own_price(&c.prices, &c.model).unwrap_or_else(known);
@@ -128,7 +134,7 @@ pub fn split_model<'a>(c: &Config, value: &'a str) -> Result<(&'a str, &'a str)>
 impl Id {
     /// Whether the value belongs to the active model.
     pub fn is_per_model(self) -> bool {
-        matches!(self, Self::Answer | Self::Window | Self::PriceIn | Self::PriceOut)
+        matches!(self, Self::Answer | Self::Window | Self::PriceIn | Self::PriceCached | Self::PriceOut)
     }
 
     pub fn kind(self) -> Kind {
@@ -140,7 +146,7 @@ impl Id {
             Self::PasteLines => Kind::Choice(&["1", "3", "5", "10", "20", "0"]),
             Self::Effort => Kind::Choice(&EFFORTS),
             Self::Mode => Kind::Choice(&["ask", "accept_edits", "bypass", "plan"]),
-            Self::SmallModel | Self::Allow | Self::Budget | Self::Answer | Self::Window | Self::PriceIn | Self::PriceOut | Self::Temperature | Self::Fallback => Kind::Text,
+            Self::SmallModel | Self::Allow | Self::Budget | Self::Answer | Self::Window | Self::PriceIn | Self::PriceCached | Self::PriceOut | Self::Temperature | Self::Fallback => Kind::Text,
             Self::Model | Self::Team | Self::Keys | Self::File | Self::VoiceLanguage | Self::VoiceKey | Self::Shortcuts => Kind::Open,
         }
     }
@@ -165,6 +171,7 @@ impl Id {
             Self::Answer => tr("Longest answer", "Длина ответа"),
             Self::Window => tr("Context window", "Размер контекста"),
             Self::PriceIn => tr("Input price", "Цена входа"),
+            Self::PriceCached => tr("Cached input price", "Цена входа из кэша"),
             Self::PriceOut => tr("Output price", "Цена выхода"),
             Self::Temperature => tr("Temperature", "Температура"),
             Self::Fallback => tr("Spare model", "Запасная модель"),
@@ -236,6 +243,10 @@ impl Id {
                 "Dollars per million input tokens of the active model, such as 3 or 0.15. Empty: the known prices.",
                 "Доллары за миллион входных токенов текущей модели, например 3 или 0.15. Пусто: известные цены.",
             ),
+            Self::PriceCached => tr(
+                "Dollars per million input tokens that the provider still had in its cache: most of a long chat. Empty: a tenth of the input price for most models.",
+                "Доллары за миллион входных токенов, которые провайдер взял из кэша: в длинном чате их большинство. Пусто: для большинства моделей десятая часть цены входа.",
+            ),
             Self::PriceOut => tr(
                 "Dollars per million output tokens of the active model, such as 15 or 0.60. Empty: the known prices.",
                 "Доллары за миллион выходных токенов текущей модели, например 15 или 0.60. Пусто: известные цены.",
@@ -295,6 +306,7 @@ impl Id {
             Self::Answer => for_model(&c.max_tokens, &c.model).map(|n| n.to_string()).unwrap_or_default(),
             Self::Window => for_model(&c.context_windows, &c.model).map(|n| n.to_string()).unwrap_or_default(),
             Self::PriceIn => own_price(&c.prices, &c.model).map(|p| p[0].to_string()).unwrap_or_default(),
+            Self::PriceCached => own_price(&c.cache_prices, &c.model).map(|p| p.to_string()).unwrap_or_default(),
             Self::PriceOut => own_price(&c.prices, &c.model).map(|p| p[1].to_string()).unwrap_or_default(),
             Self::Temperature => c.temperature.map(|t| t.to_string()).unwrap_or_default(),
             Self::Fallback => match (&c.fallback_provider, &c.fallback_model) {
@@ -336,6 +348,12 @@ impl Id {
             Self::Answer => set_for_model(&mut c.max_tokens, &c.model, value)?,
             Self::Window => set_for_model(&mut c.context_windows, &c.model, value)?,
             Self::PriceIn => set_price(c, 0, value)?,
+            Self::PriceCached => {
+                match dollars(value)? {
+                    Some(p) => c.cache_prices.insert(c.model.clone(), p),
+                    None => c.cache_prices.remove(&c.model),
+                };
+            }
             Self::PriceOut => set_price(c, 1, value)?,
             Self::Temperature => {
                 c.temperature = match value.replace(',', ".").parse::<f64>() {
@@ -398,7 +416,12 @@ impl Id {
                 Some((i, o)) => format!("{} · ${}", tr("auto", "авто"), if self == Self::PriceIn { i } else { o }),
                 None => tr("not set", "не задана").into(),
             },
-            (Self::PriceIn | Self::PriceOut, p) => format!("${p}"),
+            (Self::PriceCached, "") => match cache_price_per_mtok(&c.model) {
+                // Without the tail that a product of two fractions can have.
+                Some(p) => format!("{} · ${}", tr("auto", "авто"), (p * 1e6).round() / 1e6),
+                None => tr("not set", "не задана").into(),
+            },
+            (Self::PriceIn | Self::PriceCached | Self::PriceOut, p) => format!("${p}"),
             (Self::Temperature, "") => tr("the model's own", "как у модели").into(),
             (Self::Team, "") => tr("nobody yet", "пока никого").into(),
             (Self::Team, _) => c.team.iter().map(|m| m.rsplit('/').next().unwrap_or(m)).collect::<Vec<_>>().join(", "),
@@ -497,6 +520,11 @@ mod tests {
         assert_eq!((Id::PriceIn.show(&back), Id::PriceOut.show(&back)), ("$0.15".into(), "$3".into()));
         Id::PriceIn.set(&mut back, "").unwrap();
         assert!(back.prices.is_empty());
+        Id::PriceCached.set(&mut back, "0,0045").unwrap();
+        assert_eq!((Id::PriceCached.show(&back), back.cache_prices.len()), ("$0.0045".into(), 1));
+        assert!(Id::PriceCached.set(&mut back, "-1").is_err());
+        Id::PriceCached.set(&mut back, "").unwrap();
+        assert!(back.cache_prices.is_empty());
         // One price of a known model leaves the other as it is.
         c.model = "claude-opus-5-5".into();
         Id::PriceIn.set(&mut c, "1").unwrap();

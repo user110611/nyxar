@@ -308,7 +308,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     agent.budget_usd = cfg.budget_usd;
     agent.temperature = cfg.temperature;
     nyxar_core::set_limits(&cfg.context_windows, &cfg.max_tokens);
-    nyxar_core::set_prices(&cfg.prices);
+    nyxar_core::set_prices(&cfg.prices, &cfg.cache_prices);
 
     let mut session = None;
     if cont && let Some(s) = store.latest_in(&cwd.display().to_string())? {
@@ -423,7 +423,9 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
                 "session_id": session_id,
                 "text": final_text,
                 "cost_usd": agent.total_cost,
-                "input_tokens": agent.total_usage.input_tokens,
+                // All of the input, as the chat counts it.
+                "input_tokens": agent.total_usage.context_tokens() - agent.total_usage.output_tokens,
+                "cached_tokens": agent.total_usage.cache_read_tokens,
                 "output_tokens": agent.total_usage.output_tokens,
             })
         );

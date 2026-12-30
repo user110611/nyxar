@@ -134,6 +134,8 @@ const MESSAGES: &[(&str, &str)] = &[
     ("{} is not connected. Sign in with /login.", "{} не подключён. Войди через /login."),
     ("MCP: {} servers, {} tools", "MCP: серверов {}, инструментов {}"),
     ("This session: {} input, {} output tokens · {}", "Эта сессия: {} токенов на входе, {} на выходе · {}"),
+    ("Of the input, {} tokens came from the provider's cache, at a lower price.", "Из них {} токенов на входе взяты из кэша провайдера, по сниженной цене."),
+    ("Every request sends the whole conversation again, so the total is larger than the context.", "Каждый запрос заново отправляет весь разговор, поэтому всего токенов больше, чем в контексте."),
     ("Usage: {}", "Как вводить: {}"),
     ("The user declined this call and said: {}", "Отклонено. Твой ответ: {}"),
     ("The user declined this call. Ask what they want instead.", "Отклонено."),

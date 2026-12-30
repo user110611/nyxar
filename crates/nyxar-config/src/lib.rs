@@ -127,6 +127,9 @@ pub struct Config {
     pub max_tokens: BTreeMap<String, u64>,
     /// Dollars per million tokens, [input, output], by the start of the model name.
     pub prices: BTreeMap<String, [f64; 2]>,
+    /// Dollars per million input tokens that the provider had in its cache, by
+    /// the start of the model name.
+    pub cache_prices: BTreeMap<String, f64>,
 }
 
 impl Default for Config {
@@ -162,6 +165,7 @@ impl Default for Config {
             context_windows: BTreeMap::new(),
             max_tokens: BTreeMap::new(),
             prices: BTreeMap::new(),
+            cache_prices: BTreeMap::new(),
         }
     }
 }

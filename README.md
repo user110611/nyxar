@@ -215,6 +215,9 @@ qwen3 = 8192
 [prices]                       # dollars per million tokens: [input, output]
 "deepseek/deepseek-chat" = [0.27, 1.10]
 
+[cache_prices]                 # the same for input from the provider's cache
+"deepseek/deepseek-chat" = 0.07
+
 [profiles.cheap]
 model = "claude-haiku-5-5"
 effort = "low"

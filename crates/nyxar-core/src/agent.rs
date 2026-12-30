@@ -9,7 +9,7 @@ use anyhow::Result;
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
     ChatRequest, ChatResponse, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, answer_tokens, asked_wait, context_window,
-    is_temporary, price_per_mtok,
+    cache_price_per_mtok, is_temporary, price_per_mtok,
     tool_calls_in, tool_result_block, user_text,
 };
 use serde_json::{Value, json};
@@ -130,10 +130,11 @@ pub struct Agent {
 
 pub fn cost_usd(model: &str, u: &Usage) -> f64 {
     let Some((pin, pout)) = price_per_mtok(model) else { return 0.0 };
-    // Cache reads and writes are approximated from the input price.
+    let cached = cache_price_per_mtok(model).unwrap_or(pin);
+    // Writing to the cache costs a quarter more than plain input.
     (u.input_tokens as f64 * pin
         + u.output_tokens as f64 * pout
-        + u.cache_read_tokens as f64 * pin * 0.05
+        + u.cache_read_tokens as f64 * cached
         + u.cache_write_tokens as f64 * pin * 1.25)
         / 1_000_000.0
 }
@@ -344,10 +345,10 @@ impl Agent {
 
     /// Changes the prices and counts what was used so far again. Returns by how
     /// much the cost changed.
-    pub fn reprice(&mut self, prices: &BTreeMap<String, [f64; 2]>) -> f64 {
+    pub fn reprice(&mut self, prices: &BTreeMap<String, [f64; 2]>, cache_prices: &BTreeMap<String, f64>) -> f64 {
         let sum = |a: &Self| a.spent.iter().map(|(m, u)| cost_usd(m, u)).sum::<f64>();
         let before = sum(self);
-        nyxar_providers::set_prices(prices);
+        nyxar_providers::set_prices(prices, cache_prices);
         let by = sum(self) - before;
         self.total_cost += by;
         by
@@ -867,9 +868,18 @@ mod tests {
         agent.run(user_text("hi"), mpsc::unbounded_channel().0).await;
         assert_eq!(agent.total_cost, 0.0);
         let prices = BTreeMap::from([("priced".to_string(), [3.0, 10.0])]);
-        assert_eq!(agent.reprice(&prices), 8.0);
-        assert_eq!(agent.reprice(&prices), 0.0);
+        let mut cached = BTreeMap::new();
+        assert_eq!(agent.reprice(&prices, &cached), 8.0);
+        assert_eq!(agent.reprice(&prices, &cached), 0.0);
         assert_eq!(agent.total_cost, 8.0);
+
+        // Input from the cache has a price of its own, a tenth unless it is set.
+        let used = Usage { input_tokens: 1_000_000, cache_read_tokens: 10_000_000, ..Default::default() };
+        let near = |usd: f64| assert!((cost_usd("maker/priced-1", &used) - usd).abs() < 1e-9, "{}", cost_usd("maker/priced-1", &used));
+        near(3.0 + 3.0);
+        cached.insert("priced".into(), 0.05);
+        assert_eq!(agent.reprice(&prices, &cached), 0.0);
+        near(3.0 + 0.5);
     }
 
     #[tokio::test]
