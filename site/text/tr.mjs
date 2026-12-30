@@ -31,7 +31,7 @@ export default {
       command: { tab: 'Komutlar', notes: ['Harf yaz, liste kısalsın. /help, /cost veya /yux dene.'] },
       attach: { tab: 'Görseller ve loglar', notes: [
         'Bir soru yazmaya başla.',
-        'alt+v panodaki görseli ekler, alt+s ekran görüntüsü alır.',
+        'ctrl+v panodaki görseli ekler, alt+s ekran görüntüsü alır.',
         'Uzun bir log etikete katlanır, model yine de tamamını alır.',
         'nyxar görsele bakar ve stilleri düzeltir.',
       ] },
@@ -62,6 +62,7 @@ export default {
       ['MCP’ye bağlanır', 'GitHub, veritabanları, tarayıcı: her MCP sunucusu ayar dosyasına eklenir.'],
       ['Komutlarını öğrenir', '.nyxar/commands içindeki bir Markdown dosyası projenin komutu olur.'],
       ['Betiklerde çalışır', 'nyxar -p "find TODO" --json CI için olaylar yazar.'],
+      ['Sizi dinler', 'f4 tuşunu basılı tutup konuşun, sözleriniz giriş alanında belirir. 75 dil anlar ve çevrimdışı çalışır.'],
       ['Yerinde güncellenir', '/update yeni sürümü kurar ve seni aynı konuşmaya geri getirir.'],
       ['Üç dil konuşur', 'Programın arayüzü İngilizce, Rusça ve İtalyanca.'],
     ],
@@ -80,7 +81,7 @@ export default {
     score: 'Ateş böceği',
     moods: [
       ['think', 'Düşünüyor'], ['read', 'Dosyalarda arıyor'], ['write', 'Dosya düzenliyor'], ['work', 'Komut çalıştırıyor'],
-      ['talk', 'Yanıtlıyor'], ['ask', 'İzin bekliyor'], ['done', 'Bitti'], ['limit', 'Limit'],
+      ['talk', 'Yanıtlıyor'], ['listen', 'Dinliyor'], ['ask', 'İzin bekliyor'], ['done', 'Bitti'], ['limit', 'Limit'],
       ['fail', 'Hata'], ['love', 'Sevildi'], ['dance', 'Dans ediyor'], ['party', 'Kutluyor'], ['swing', 'Sallanıyor'], ['sleep', 'Uyuyor'],
     ],
     love: ['Çok güzel!', 'Biraz daha!', 'Kulağımın arkası, evet.'],

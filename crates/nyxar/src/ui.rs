@@ -12,7 +12,9 @@ use nyxar_core::diff::{DiffKind, DiffSummary};
 
 use crate::app::{App, Entry, Overlay, PickKind, Update, display_name, team_id};
 use crate::card::Card;
+use crate::dictate::{LEVELS, Phase};
 use crate::i18n::{msg, plural, t, tr};
+use crate::keys::VOICE;
 use crate::pet;
 use crate::settings::{self, Kind};
 use crate::text::{Join, edge, ellipsize, markdown, tokens, wrap_plain};
@@ -45,6 +47,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Overlay::SignIn(_) => draw_sign_in(f, app, full),
         Overlay::Text { .. } => draw_text(f, app, full),
         Overlay::Settings(_) => draw_settings(f, app, full),
+        Overlay::VoiceOffer(_) => draw_voice_offer(f, app, full),
+        Overlay::Rebind(_) => draw_rebind(f, app, full),
     }
 }
 
@@ -217,7 +221,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
                 Span::styled("  ▶ ", th.bold()),
                 Span::styled(ellipsize(&label, (chat_area.width as usize).saturating_sub(16)), th.text()),
                 Span::styled(format!("  {done}/{total}"), if done > 0 { th.ok() } else { th.faint() }),
-                Span::styled(" · ctrl+t", th.faint()),
+                Span::styled(app.keys.shown(" · ctrl+t"), th.faint()),
             ]);
             f.render_widget(Paragraph::new(line), todo_area);
         }
@@ -251,8 +255,18 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
         th.faint()
     } else if app.status.mode == nyxar_core::PermissionMode::Plan { th.s(th.dim) } else { th.s(th.border) };
     let mut block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(border_style);
-    if app.clip_image && focus {
-        let hint = tr(" ▣ alt+v: attach the image you copied ", " ▣ alt+v: прикрепить скопированную картинку ");
+    // The button to speak and, to the right of it, its key.
+    let room = (input_area.width as usize).saturating_sub(3);
+    let button = if focus && app.cfg.voice { voice_button(app, room) } else { vec![] };
+    let button_w: usize = button.iter().map(|s| s.content.width()).sum();
+    if focus {
+        app.voice.button = Rect { x: input_area.x + 2, y: input_area.bottom().saturating_sub(1), width: button_w as u16, height: 1 };
+    }
+    if button_w > 0 {
+        block = block.title_bottom(Line::from([vec![Span::styled("─", border_style)], button].concat()));
+    }
+    let hint = tr(" ▣ ctrl+v: attach the image you copied ", " ▣ ctrl+v: прикрепить скопированную картинку ");
+    if app.clip_image && focus && button_w + hint.width() < room {
         block = block.title_bottom(Line::from(Span::styled(hint, th.text())).right_aligned());
     } else if in_lines.len() > 10 {
         block = block.title_bottom(Line::from(Span::styled(format!(" {}/{} ", cursor.0 + 1, in_lines.len()), th.dim())).right_aligned());
@@ -328,20 +342,49 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
 
 }
 
+/// The button that starts and ends voice input, with its key. While someone
+/// speaks it shows for how long and how loud.
+fn voice_button(app: &App, room: usize) -> Vec<Span<'static>> {
+    let th = app.theme;
+    let key = app.keys.name(VOICE);
+    let word = tr("Voice", "Голос");
+    let label = |s: String| Span::styled(s, th.bold());
+    let faint = |s: String| Span::styled(s, th.faint());
+    // The longest form that fits.
+    let forms = match &app.voice.phase {
+        Phase::Off => match app.voice.note() {
+            Some(n) => vec![vec![label(format!(" ◉ {word}: ")), Span::styled(format!("{n} "), th.warn())]],
+            None => vec![vec![label(format!(" ◉ {word} ")), faint(format!(" {key} "))], vec![label(" ◉ ".into()), faint(format!("{key} "))]],
+        },
+        Phase::Fetching(percent) => vec![vec![label(format!(" ↓ {word} ")), Span::styled(format!(" {percent}% "), th.text())]],
+        Phase::Writing => vec![vec![label(format!(" {} {} ", SPINNER[(app.voice_clock() / 90) as usize % SPINNER.len()], tr("Writing it down…", "Записываю…")))]],
+        Phase::Listening(h) => {
+            let ms = app.voice_clock();
+            let dot = if ms % 1000 < 600 { " ● " } else { " ○ " };
+            let bars: String = std::iter::repeat_n(0.0, LEVELS - app.voice.levels.len().min(LEVELS)).chain(app.voice.levels.iter().copied()).map(|l| ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(l * 7.0).round() as usize]).collect();
+            let time = format!("{}:{:02} ", ms / 60_000, ms / 1000 % 60);
+            let end = if h.is_tapped() { format!("{key}: {}", tr("done", "готово")) } else { format!("{}: {key}", tr("let go when done", "отпустите в конце")) };
+            let short = vec![Span::styled(dot, th.err()), Span::styled(time, th.text()), Span::styled(format!("{bars} "), th.ok())];
+            let mid = [short.clone(), vec![faint(format!(" {end} "))]].concat();
+            let long = [mid.clone(), vec![faint(tr("· enter: send · esc: cancel ", "· enter: отправить · esc: отмена ").into())]].concat();
+            vec![long, mid, short]
+        }
+    };
+    forms.into_iter().find(|f| f.iter().map(|s| s.content.width()).sum::<usize>() <= room).unwrap_or_default()
+}
+
 fn status_line(app: &App, width: usize) -> Line<'static> {
     let th = app.theme;
     let s = &app.status;
     let cwd = app.cwd.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-    let mut left = vec![Span::raw(" ")];
-    left.extend(th.gradient("nyxar"));
-    left.push(Span::styled(format!("  {}", s.model), th.text()));
-    left.push(Span::styled(format!(" · {}", s.effort), th.faint()));
-    left.push(Span::styled(format!("  {cwd}"), th.dim()));
+    let effort = Span::styled(format!(" · {}", s.effort), th.faint());
+    // What stands beside the model, the least needed last.
+    let mut beside = vec![Span::styled(format!("  {cwd}"), th.dim())];
     if let Some(b) = &app.branch {
-        left.push(Span::styled(format!(" ⎇ {b}"), th.faint()));
+        beside.push(Span::styled(format!(" ⎇ {b}"), th.faint()));
     }
     if !app.title.is_empty() {
-        left.push(Span::styled(format!("  {}", ellipsize(&app.title, 30)), th.faint()));
+        beside.push(Span::styled(format!("  {}", ellipsize(&app.title, 30)), th.faint()));
     }
     let window = context_window(&s.model);
     let frac = s.context as f64 / window as f64;
@@ -361,20 +404,47 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     }
     // The conversation is compacted at 85%.
     let full = th.limit(frac, 0.7, 0.85);
+    let bar = right.len();
     right.extend(th.bar(frac, 8, full));
+    let bar = bar..right.len();
     right.push(Span::styled(format!(" {}", tokens(s.context)), full.unwrap_or(th.dim())));
     let spent = app.cfg.budget_usd.and_then(|b| th.limit(s.cost / b, 0.8, 1.0));
     right.push(Span::styled(format!("  ${:.2} ", s.cost), spent.unwrap_or(th.text())));
-    let lw: usize = left.iter().map(|s| s.content.width()).sum();
-    let rw: usize = right.iter().map(|s| s.content.width()).sum();
-    let gap = width.saturating_sub(lw + rw);
-    if lw + rw > width {
-        return Line::from(right);
+    let wide = |v: &[Span]| v.iter().map(|s| s.content.width()).sum::<usize>();
+    // The model stays in sight: everything else on the left makes room for it.
+    let mut room = width.saturating_sub(wide(&right) + 1);
+    let short = s.model.rsplit('/').next().unwrap_or(&s.model);
+    let left_for = |model: &str, room: usize| {
+        let mut left = vec![Span::raw(" ")];
+        left.extend(th.gradient("nyxar"));
+        left.push(Span::styled(format!("  {model}"), th.text()));
+        left.push(effort.clone());
+        (wide(&left) <= room).then_some(left)
+    };
+    let mut left = match left_for(&s.model, room).or_else(|| left_for(short, room)) {
+        Some(left) => left,
+        None => {
+            if short.width() + 1 > room {
+                room += wide(&right[bar.clone()]);
+                right.drain(bar);
+            }
+            let name = Span::styled(format!(" {}", ellipsize(short, room.saturating_sub(1).max(8))), th.text());
+            let mut left = vec![name, effort];
+            if wide(&left) > room {
+                left.pop();
+            }
+            left
+        }
+    };
+    for part in beside {
+        if wide(&left) + part.content.width() > room {
+            break;
+        }
+        left.push(part);
     }
-    let mut v = left;
-    v.push(Span::raw(" ".repeat(gap)));
-    v.extend(right);
-    Line::from(v)
+    left.push(Span::raw(" ".repeat(width.saturating_sub(wide(&left) + wide(&right)))));
+    left.extend(right);
+    Line::from(left)
 }
 
 /// Lays out the window of a command. Returns how many lines it has.
@@ -555,7 +625,7 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                 l.push(Span::styled(format!("v{}", env!("CARGO_PKG_VERSION")), th.dim()));
                 l.push(Span::styled(format!("  ·  {}  ·  {}", app.status.model, app.cwd.display()), th.faint()));
                 out.push(Line::from(l));
-                out.push(Line::from(Span::styled(tr("  f1 help · f2 settings · /login sign in · /model switch model", "  f1 справка · f2 настройки · /login вход · /model сменить модель"), th.faint())));
+                out.push(Line::from(Span::styled(app.keys.shown(tr("  f1 help · f2 settings · /login sign in · /model switch model", "  f1 справка · f2 настройки · /login вход · /model сменить модель")), th.faint())));
                 out.push(Line::raw(""));
             }
             Entry::User { text, full } => {
@@ -571,7 +641,7 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                 if total > limit {
                     let head = text.lines().take(limit).collect::<Vec<_>>().join("\n");
                     out.extend(wrap_plain(&head, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
-                    out.push(Line::from(Span::styled(format!("  … {} · ctrl+o", more_lines(total - limit)), th.faint())));
+                    out.push(Line::from(Span::styled(format!("  … {} · {}", more_lines(total - limit), app.keys.shown("ctrl+o")), th.faint())));
                 } else {
                     out.extend(wrap_plain(text, style, w, vec![Span::styled("› ", th.dim())], vec![Span::raw("  ")]));
                 }
@@ -594,7 +664,7 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                         Span::styled("∴ ", th.faint()),
                         edge(Join::New),
                         Span::styled(ellipsize(&first, w.saturating_sub(16)), th.faint().add_modifier(Modifier::ITALIC)),
-                        Span::styled("  ctrl+o", th.faint()),
+                        Span::styled(app.keys.shown("  ctrl+o"), th.faint()),
                     ]));
                 }
             }
@@ -653,7 +723,7 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
                             out.push(Line::from(vec![Span::styled("  │ ", th.faint()), edge(Join::New), Span::styled(ellipsize(&l.replace('\t', "    "), w - 4), th.dim())]));
                         }
                         if all.len() > limit {
-                            out.push(Line::from(Span::styled(format!("  … {} · ctrl+o", more_lines(all.len() - limit)), th.faint())));
+                            out.push(Line::from(Span::styled(format!("  … {} · {}", more_lines(all.len() - limit), app.keys.shown("ctrl+o")), th.faint())));
                         }
                     }
                 }
@@ -675,7 +745,7 @@ fn diff_lines(app: &App, d: &DiffSummary, limit: usize, w: usize, out: &mut Vec<
     let changed = changed_words(&d.lines);
     out.extend(d.lines.iter().take(limit).enumerate().map(|(i, l)| diff_line(app, l, changed.get(i).cloned().flatten(), w)));
     if d.lines.len() > limit {
-        out.push(Line::from(Span::styled(format!("       … {} · ctrl+o", more_lines(d.lines.len() - limit)), app.theme.faint())));
+        out.push(Line::from(Span::styled(format!("       … {} · {}", more_lines(d.lines.len() - limit), app.keys.shown("ctrl+o")), app.theme.faint())));
     }
 }
 
@@ -740,7 +810,7 @@ fn team_lines(app: &App, mates: &[MateState], w: usize, out: &mut Vec<Line<'stat
             }
         }
         if !working && !app.expand && m.done == Some(true) {
-            stats.push("ctrl+o".into());
+            stats.push(app.keys.shown("ctrl+o"));
         }
         // Half a number says nothing: what does not fit is left out.
         for s in stats.into_iter().map(|s| format!(" · {s}")) {
@@ -984,7 +1054,8 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
             }
         }
         let sel = row == p.sel;
-        let current = matches!(p.kind, PickKind::Model | PickKind::Team) && it.key == app.status.model && it.group.starts_with(&app.status.provider);
+        let speaks = p.kind == PickKind::Voice && it.key == crate::voice::language(&app.cfg).code;
+        let current = speaks || matches!(p.kind, PickKind::Model | PickKind::Team) && it.key == app.status.model && it.group.starts_with(&app.status.provider);
         let mark = if sel { "▸ " } else if current { "● " } else { "  " };
         let lw = (iw * 55 / 100).max(20);
         let label = match p.kind {
@@ -1080,6 +1151,51 @@ fn draw_sign_in(f: &mut Frame, app: &App, area: Rect) {
     let r = centered(area, 80, lines.len() as u16 + 2);
     f.render_widget(Clear, r);
     let block = panel(app, "OpenRouter");
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// What the first use of a language downloads, and from where.
+fn draw_voice_offer(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::VoiceOffer(offer) = &app.overlay else { return };
+    let th = app.theme;
+    let iw = area.width.min(74).saturating_sub(4) as usize;
+    let l = offer.language;
+    let what = tr("Voice input needs the speech model TinyASR by Telegram, {n} MB from huggingface.co. It downloads once.", "Для голосового ввода нужна модель речи TinyASR от Telegram: {n} МБ с huggingface.co. Скачается один раз.");
+    let mut lines = wrap_plain(&what.replace("{n}", &crate::voice::megabytes(l).to_string()), th.text(), iw, vec![], vec![]);
+    lines.push(Line::raw(""));
+    let name = if l.name == l.english { l.name.to_string() } else { format!("{} · {}", l.name, l.english) };
+    lines.push(Line::from(vec![Span::styled(format!("{}: ", tr("Language to speak", "Язык голосового ввода")), th.dim()), Span::styled(name, th.bold())]));
+    lines.push(Line::raw(""));
+    lines.extend(wrap_plain(tr("Speech is recognized on this computer and is not sent anywhere.", "Речь распознаётся на этом компьютере и никуда не отправляется."), th.dim(), iw, vec![], vec![]));
+    lines.push(Line::raw(""));
+    lines.extend(wrap_plain(tr("enter download · tab other language · esc not now", "enter скачать · tab другой язык · esc не сейчас"), th.faint(), iw, vec![], vec![]));
+    draw_window(f, app, area, tr("Voice input", "Голосовой ввод"), 74, lines);
+}
+
+fn draw_rebind(f: &mut Frame, app: &App, area: Rect) {
+    let Overlay::Rebind(r) = &app.overlay else { return };
+    let th = app.theme;
+    let iw = area.width.min(64).saturating_sub(4) as usize;
+    let mut lines = vec![
+        Line::from(vec![Span::styled(crate::keys::about(r.shortcut), th.bold()), Span::styled(format!("  {}", app.keys.name(r.shortcut)), th.dim())]),
+        Line::raw(""),
+    ];
+    lines.extend(wrap_plain(tr("Press the new key.", "Нажмите новую клавишу."), th.text(), iw, vec![], vec![]));
+    if let Some(p) = &r.problem {
+        lines.extend(wrap_plain(&format!("✗ {p}"), th.err(), iw, vec![], vec![]));
+    }
+    lines.push(Line::raw(""));
+    lines.extend(wrap_plain(tr("backspace the usual key · esc cancel", "backspace обычная клавиша · esc отмена"), th.faint(), iw, vec![], vec![]));
+    draw_window(f, app, area, tr("Shortcuts", "Горячие клавиши"), 64, lines);
+}
+
+/// A window as tall as its lines.
+fn draw_window(f: &mut Frame, app: &App, area: Rect, title: &str, width: u16, lines: Vec<Line<'static>>) {
+    let r = centered(area, width, lines.len() as u16 + 2);
+    f.render_widget(Clear, r);
+    let block = panel(app, title);
     let inner = block.inner(r);
     f.render_widget(block, r);
     f.render_widget(Paragraph::new(lines), inner);
@@ -1395,6 +1511,71 @@ mod tests {
         assert_eq!(of("while x < n - 1 {\n", "while x < n {\n"), [12..16, 12..12]);
         assert!(of("one\n", "другое совсем\n").is_empty());
         assert!(of("a = 1\nb = 2\n", "a = 3\n").is_empty());
+    }
+
+    fn plain_app() -> App {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = nyxar_store::Store::open_in_memory().unwrap();
+        let cfg = nyxar_config::Config { provider: "ollama".into(), providers: nyxar_config::builtin_providers(), ..Default::default() };
+        App::new(cfg, store, std::env::temp_dir(), tx)
+    }
+
+    #[tokio::test]
+    async fn the_model_stays_in_the_status_line() {
+        let mut app = plain_app();
+        app.status.model = "koboldcpp/Cydonia-24B-v4.3-heretic-v2.Q4_K_M".into();
+        app.status.mode = nyxar_core::PermissionMode::Bypass;
+        (app.status.context, app.status.cost) = (123_456, 12.34);
+        (app.title, app.branch) = ("A long talk about everything".into(), Some("main".into()));
+        for w in [40, 50, 60, 80, 100, 120, 160, 200] {
+            let line = status_line(&app, w);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            println!("{text}|");
+            assert_eq!(text.width(), w, "{text}");
+            assert!(text.contains("Cydonia") && text.trim_end().ends_with("$12.34"), "{text}");
+            assert_eq!(text.contains("Cydonia-24B-v4.3-heretic-v2.Q4_K_M"), w >= 80, "{text}");
+            assert_eq!(text.contains("A long talk"), w >= 160, "{text}");
+        }
+        app.status.model = "gpt-5".into();
+        let text: String = status_line(&app, 80).spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(text.contains("nyxar  gpt-5 · high") && text.contains("⎇ main"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_button_shows_its_key_and_the_sound() {
+        let mut app = plain_app();
+        let screen = |app: &mut App, w: u16| {
+            let mut term = Terminal::new(TestBackend::new(w, 20)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            let s = dump(&term);
+            println!("{s}");
+            s
+        };
+        assert!(screen(&mut app, 100).contains("◉ Voice  f4"));
+        let b = app.voice.button;
+        assert_eq!((b.x, b.y, b.height), (2, 18, 1));
+        app.cfg.keys.insert("voice".into(), "ctrl+space".into());
+        app.read_keys();
+        assert!(screen(&mut app, 100).contains("◉ Voice  ctrl+space"));
+        app.cfg.keys.clear();
+        app.read_keys();
+        app.begin_dictation(std::time::Instant::now());
+        app.voice.levels.extend([0.1, 0.5, 1.0]);
+        let s = screen(&mut app, 100);
+        assert!(s.contains("0:00 ▁▁▁▁▁▂▅█") && s.contains("let go when done: f4 · enter: send · esc: cancel"), "{s}");
+        for w in [60, 40, 20, 8] {
+            screen(&mut app, w);
+        }
+        app.voice.phase = Phase::Fetching(42);
+        assert!(screen(&mut app, 60).contains("↓ Voice  42%"));
+        app.cfg.voice = false;
+        assert!(!screen(&mut app, 60).contains("Voice"));
+        app.overlay = Overlay::VoiceOffer(crate::dictate::VoiceOffer { language: crate::voice::find("ru").unwrap() });
+        let s = screen(&mut app, 90);
+        assert!(s.contains("Русский · Russian") && s.contains("enter download"), "{s}");
+        screen(&mut app, 12);
+        app.rebind(VOICE, None);
+        assert!(screen(&mut app, 60).contains("Hold and speak  f4"));
     }
 
     #[tokio::test]

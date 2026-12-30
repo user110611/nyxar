@@ -31,7 +31,7 @@ export default {
       command: { tab: 'Comandos', notes: ['Digite letras e a lista diminui. Experimente /help, /cost ou /yux.'] },
       attach: { tab: 'Imagens e logs', notes: [
         'Comece a escrever uma pergunta.',
-        'alt+v anexa a imagem da área de transferência, alt+s captura a tela.',
+        'ctrl+v anexa a imagem da área de transferência, alt+s captura a tela.',
         'Um log longo vira uma etiqueta, mas o modelo recebe tudo.',
         'O nyxar olha a imagem e corrige os estilos.',
       ] },
@@ -62,6 +62,7 @@ export default {
       ['Conecta-se ao MCP', 'GitHub, bancos de dados, um navegador: qualquer servidor MCP entra no arquivo de configuração.'],
       ['Aprende seus comandos', 'Um arquivo Markdown em .nyxar/commands vira um comando do projeto.'],
       ['Funciona em scripts', 'nyxar -p "find TODO" --json gera eventos para CI.'],
+      ['Ouve você', 'Segure f4 e fale: suas palavras aparecem no campo de texto. Entende 75 idiomas e funciona offline.'],
       ['Atualiza no lugar', '/update instala a versão nova e devolve você à mesma conversa.'],
       ['Fala três idiomas', 'A interface do programa está em inglês, russo e italiano.'],
     ],
@@ -80,7 +81,7 @@ export default {
     score: 'Vaga-lumes',
     moods: [
       ['think', 'Pensando'], ['read', 'Buscando em arquivos'], ['write', 'Editando um arquivo'], ['work', 'Executando um comando'],
-      ['talk', 'Respondendo'], ['ask', 'Pede permissão'], ['done', 'Pronto'], ['limit', 'Limite'],
+      ['talk', 'Respondendo'], ['listen', 'Ouvindo'], ['ask', 'Pede permissão'], ['done', 'Pronto'], ['limit', 'Limite'],
       ['fail', 'Erro'], ['love', 'Ganhou carinho'], ['dance', 'Dançando'], ['party', 'Comemorando'], ['swing', 'Balançando'], ['sleep', 'Dormindo'],
     ],
     love: ['Que bom!', 'Mais!', 'Atrás da orelha, isso.'],

@@ -18,6 +18,8 @@ pub struct Command {
 pub const BUILTIN: &[(&str, &str, &str)] = &[
     ("help", "Keys and commands", "Клавиши и команды"),
     ("settings", "Language, theme, mouse, model, permissions", "Язык, тема, мышь, модель, права"),
+    ("voice", "Language to speak; hold the key and dictate", "Язык голосового ввода; зажмите клавишу и диктуйте"),
+    ("keys", "Move shortcuts to other keys", "Сменить горячие клавиши"),
     ("paste", "Attach an image or text from the clipboard", "Прикрепить картинку или текст из буфера"),
     ("screenshot", "Select a part of the screen and attach it", "Выделить область экрана и прикрепить"),
     ("copy", "Copy the last answer; /copy code: only its last code block", "Скопировать ответ; /copy code: только последний блок кода"),

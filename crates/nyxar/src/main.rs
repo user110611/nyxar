@@ -6,6 +6,7 @@ mod card;
 mod clip;
 mod code;
 mod commands;
+mod dictate;
 #[cfg(windows)]
 mod console;
 mod doctor;
@@ -13,15 +14,18 @@ mod i18n;
 mod input;
 mod italian;
 mod keys;
+mod mic;
 mod pet;
 mod select;
 mod settings;
 mod side;
 mod signin;
+mod speech;
 mod text;
 mod theme;
 mod ui;
 mod update;
+mod voice;
 
 use std::io::Write;
 use std::time::Duration;
@@ -209,7 +213,7 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
     if enhanced {
         let _ = crossterm::execute!(
             std::io::stdout(),
-            crossterm::event::PushKeyboardEnhancementFlags(crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            crossterm::event::PushKeyboardEnhancementFlags(crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES | crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES)
         );
     }
 
@@ -254,6 +258,7 @@ async fn run_tui(cfg: Config, store: Store, cwd: std::path::PathBuf, cont: bool,
                     while let Ok(m) = ui_rx.try_recv() {
                         app.on_msg(m);
                     }
+                    app.send_spoken().await;
                 }
                 _ = tick.tick() => {
                     dirty = app.on_tick();

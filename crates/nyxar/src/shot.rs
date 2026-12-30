@@ -140,6 +140,7 @@ fn yux_svg() -> String {
         (Mood::Write, "правит файл", 0, 3240),
         (Mood::Work, "выполняет команду", 0, 2880),
         (Mood::Talk, "отвечает", 0, 1440),
+        (Mood::Listen, "слушает", 0, 4320),
         (Mood::Ask, "просит разрешения", 0, 1620),
         (Mood::Done, "готово", 0, 2790),
         (Mood::Limit, "лимит", 0, 3600),
@@ -242,6 +243,7 @@ fn yux_json() -> String {
         ("think", Mood::Think, 3600),
         ("work", Mood::Work, 2880),
         ("talk", Mood::Talk, 1440),
+        ("listen", Mood::Listen, 4320),
         ("ask", Mood::Ask, 1620),
         ("done", Mood::Done, 2790),
         ("limit", Mood::Limit, 7200),
@@ -410,6 +412,14 @@ async fn shots() -> Vec<(&'static str, String)> {
     let mut app = demo_app();
     chat(&mut app);
     out.push(("chat", render(&mut app, 104, 38)));
+
+    // Speaking a prompt.
+    let mut app = demo_app();
+    app.pet.pose(Mood::Listen, 540);
+    app.begin_dictation(std::time::Instant::now() - std::time::Duration::from_millis(4100));
+    app.voice.levels.extend([0.2, 0.5, 0.8, 0.6, 0.9, 0.4, 0.7, 0.3]);
+    app.input.hear(tr("fix the error in the lexer and add a test", "исправь ошибку в лексере и добавь тест"));
+    out.push(("voice", render(&mut app, 104, 16)));
 
     // 2. The model picker.
     let mut app = demo_app();

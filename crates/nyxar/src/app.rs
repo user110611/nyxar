@@ -29,14 +29,16 @@ use crate::clip::{self, Clip};
 use crate::signin;
 use crate::commands::{self, Command};
 use crate::i18n::{self, t, tr};
+use crate::dictate::{Rebind, Voice, VoiceOffer};
 use crate::input::Input;
-use crate::keys::{is_altgr, latin};
+use crate::keys::{Keys, SHORTCUTS, VOICE, latin, normalize};
 use crate::pet::{Mood, Pet};
 use crate::select::Selection;
 use crate::settings::{self, EFFORTS, Kind};
 use crate::side::Side;
 use crate::theme::Theme;
 use crate::update;
+use crate::voice::{self, Said};
 
 pub enum Entry {
     Banner,
@@ -75,6 +77,9 @@ pub enum PickKind {
     Rewind,
     History,
     Provider,
+    /// The language to speak.
+    Voice,
+    Shortcut,
 }
 
 pub struct Picker {
@@ -158,6 +163,10 @@ pub enum Overlay {
     Permission(PermissionPrompt),
     Text { title: String, body: String, scroll: usize },
     Settings(SettingsMenu),
+    /// Asks before the first download for voice input.
+    VoiceOffer(VoiceOffer),
+    /// Waits for the new key of a shortcut.
+    Rebind(Rebind),
 }
 
 #[derive(Default)]
@@ -184,6 +193,11 @@ pub enum UiMsg {
     Mcp(Arc<McpHub>),
     Doctor(String),
     Screenshot(Result<Option<Image>, String>),
+    /// From the recognizer, with the number of the recording.
+    Voice(u64, Said),
+    /// Percents of a language, or why it did not come.
+    VoiceFile(Result<u8, String>),
+    VoiceReady,
     Update(Result<Update, String>),
     /// Files and git branch, read again after a turn.
     Workspace { files: Vec<String>, branch: Option<String> },
@@ -296,6 +310,8 @@ pub struct App {
     pub ui_tx: UnboundedSender<UiMsg>,
     pub tick: u64,
     pub pet: Pet,
+    pub voice: Voice,
+    pub keys: Keys,
     /// Lines of the transcript that need not be laid out again.
     pub cache: crate::ui::Cache,
     pub sel: Selection,
@@ -338,19 +354,6 @@ pub struct App {
     /// The sign-in that waits for the browser. It goes on when a question of
     /// the agent takes the place of its window.
     signing_in: Option<tokio::task::AbortHandle>,
-}
-
-/// Makes shortcuts work on any layout, and AltGr type its characters.
-fn normalize(mut k: KeyEvent) -> KeyEvent {
-    let shortcut = KeyModifiers::CONTROL | KeyModifiers::ALT;
-    if is_altgr(k.modifiers) {
-        k.modifiers -= shortcut;
-    } else if k.modifiers.intersects(shortcut)
-        && let KeyCode::Char(c) = k.code
-    {
-        k.code = KeyCode::Char(latin(c).to_ascii_lowercase());
-    }
-    k
 }
 
 /// How Yux works with a tool.
@@ -494,6 +497,8 @@ impl App {
             ui_tx,
             tick: 0,
             pet: Pet::new(),
+            voice: Voice::default(),
+            keys: Keys::new(&cfg.keys),
             cache: Default::default(),
             sel: Default::default(),
             card: None,
@@ -557,7 +562,7 @@ impl App {
         self.entries.push(Entry::Notice(s.into()));
     }
 
-    fn success(&mut self, s: impl Into<String>) {
+    pub(crate) fn success(&mut self, s: impl Into<String>) {
         self.entries.push(Entry::Success(s.into()));
     }
 
@@ -565,7 +570,7 @@ impl App {
         self.entries.push(Entry::Warning(s.into()));
     }
 
-    fn error(&mut self, s: impl Into<String>) {
+    pub(crate) fn error(&mut self, s: impl Into<String>) {
         self.pet.play(Mood::Fail);
         self.entries.push(Entry::Error(s.into()));
     }
@@ -581,7 +586,7 @@ impl App {
     /// Saves one change to the config file. Everything else in it stays: the
     /// config in memory may hold command-line options and a model picked for
     /// this session only.
-    fn save_setting(&mut self, change: impl Fn(&mut Config)) {
+    pub(crate) fn save_setting(&mut self, change: impl Fn(&mut Config)) {
         let Some(path) = &self.config_path else { return };
         let saved = Config::load_from(path).and_then(|mut c| {
             change(&mut c);
@@ -641,6 +646,10 @@ impl App {
         self.cfg.hooks = new.hooks.clone();
         self.cfg.context_windows = new.context_windows.clone();
         self.cfg.max_tokens = new.max_tokens.clone();
+        if self.cfg.keys != new.keys {
+            self.cfg.keys = new.keys.clone();
+            self.read_keys();
+        }
         if self.cfg.prices != new.prices {
             self.cfg.prices = new.prices.clone();
             self.reprice();
@@ -676,6 +685,7 @@ impl App {
             });
         }
         let mut moved = self.cfg.pet && self.pet.update(self.mood(), Instant::now());
+        moved |= self.voice_tick();
         moved |= self.reread_config();
         moved |= self.pull_selection();
         self.swap_side();
@@ -713,6 +723,8 @@ impl App {
         };
         if matches!(self.overlay, Overlay::Permission(_)) {
             Mood::Ask
+        } else if self.voice.is_on() {
+            Mood::Listen
         } else if self.wait_left().is_some() {
             Mood::Limit
         } else if let Some(tool) = self.streaming_tool.as_deref() {
@@ -835,7 +847,18 @@ impl App {
 
     async fn handle(&mut self, ev: Event) {
         match ev {
-            Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(normalize(k)).await,
+            Event::Key(k) if self.keys.is(VOICE, &k) && !matches!(self.overlay, Overlay::Rebind(_)) => {
+                if k.kind == KeyEventKind::Release { self.voice_let_go() } else { self.voice_press() }
+            }
+            // The terminal kept ctrl+v, and has no text to paste.
+            Event::Key(k) if k.kind == KeyEventKind::Release => {
+                if k.code == KeyCode::Char('v') && matches!(self.overlay, Overlay::None) && !self.voice.is_on() && clip::has_only_image() {
+                    self.paste_clipboard(true).await;
+                }
+            }
+            Event::Key(k) if self.voice.is_on() && matches!(self.overlay, Overlay::None) => self.on_voice_key(normalize(k)),
+            Event::Key(k) => self.on_key(normalize(k)).await,
+            Event::Paste(_) if self.voice.is_on() && matches!(self.overlay, Overlay::None) => {}
             Event::Paste(s) => {
                 let line = s.trim().lines().next().unwrap_or_default();
                 match &mut self.overlay {
@@ -857,6 +880,8 @@ impl App {
                     self.pet.touch();
                     self.pet.play(Mood::Love);
                 }
+                MouseEventKind::Down(MouseButton::Left) if matches!(self.overlay, Overlay::None) && self.voice.button.contains((m.column, m.row).into()) => self.voice_press(),
+                MouseEventKind::Up(MouseButton::Left) if self.voice.is_on() && !self.sel.is_held() => self.voice_let_go(),
                 MouseEventKind::Down(MouseButton::Left) if matches!(self.overlay, Overlay::None) => {
                     self.sel.press(m.column, m.row, self.scroll == 0, &self.cache);
                     self.other_selection().clear();
@@ -894,19 +919,20 @@ impl App {
             Overlay::Text { scroll, .. } => *scroll = step(*scroll, 3),
             Overlay::Picker(p) => p.sel = step(p.sel, 1).min(p.visible().len().saturating_sub(1)),
             Overlay::Settings(m) if m.edit.is_none() => m.sel = step(m.sel, 1).min(settings::all().len() - 1),
-            Overlay::Settings(_) | Overlay::Login(_) | Overlay::SignIn(_) => {}
+            Overlay::Settings(_) | Overlay::Login(_) | Overlay::SignIn(_) | Overlay::VoiceOffer(_) | Overlay::Rebind(_) => {}
         }
     }
 
     async fn on_key(&mut self, k: KeyEvent) {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-
         if !matches!(self.overlay, Overlay::None) {
             self.on_overlay_key(k).await;
             return;
         }
+        // A shortcut may have moved to another key.
+        let Some(k) = self.keys.usual_for(k) else { return };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
 
         if self.sel.is_shown() {
             match k.code {
@@ -1126,6 +1152,13 @@ impl App {
                 _ => Overlay::Text { title, body, scroll },
             },
             Overlay::Settings(m) => return self.on_settings_key(m, k).await,
+            Overlay::Rebind(r) => return self.on_rebind_key(r, k),
+            Overlay::VoiceOffer(offer) => {
+                if self.on_offer_key(&offer, k) {
+                    self.overlay = Overlay::VoiceOffer(offer);
+                }
+                return;
+            }
             Overlay::Permission(p) if k.code == KeyCode::Tab && self.side.open => {
                 self.side.focus = true;
                 Overlay::Permission(p)
@@ -1393,6 +1426,16 @@ impl App {
             PickKind::Team => {}
             PickKind::Resume => self.resume(&it.key).await,
             PickKind::History => self.input.set(&it.key),
+            PickKind::Voice => {
+                if let Some(l) = voice::find(&it.key) {
+                    self.choose_voice_language(l);
+                }
+            }
+            PickKind::Shortcut => {
+                if let Some(i) = SHORTCUTS.iter().position(|(n, _)| *n == it.key) {
+                    self.rebind(i, None);
+                }
+            }
             PickKind::Provider => {
                 if self.cfg.provider_entry(&it.key).is_some_and(|e| signin::offered(&it.key, e)) {
                     return self.start_sign_in().await;
@@ -1685,6 +1728,9 @@ impl App {
                 }
                 Kind::Text => m.edit = Some(id.get(&self.cfg)),
                 Kind::Open if id == settings::Id::Model => return self.open_models(PickKind::Model),
+                Kind::Open if id == settings::Id::VoiceLanguage => return self.open_voice_languages(),
+                Kind::Open if id == settings::Id::VoiceKey => return self.rebind(VOICE, Some(m.sel)),
+                Kind::Open if id == settings::Id::Shortcuts => return self.open_shortcuts(0),
                 Kind::Open if id == settings::Id::Team => return self.open_models(PickKind::Team),
                 Kind::Open if id == settings::Id::File => {
                     if let Err(e) = self.open_config() {
@@ -1699,7 +1745,7 @@ impl App {
     }
 
     /// Changes a setting now and in the config file.
-    fn apply_setting(&mut self, id: settings::Id, value: &str) -> Result<()> {
+    pub(crate) fn apply_setting(&mut self, id: settings::Id, value: &str) -> Result<()> {
         self.change_setting(id, value)?;
         // The model of this session need not be the saved one.
         let model = self.cfg.model.clone();
@@ -2140,8 +2186,8 @@ impl App {
     fn take_screenshot(&mut self) {
         self.notice(if cfg!(windows) {
             tr(
-                "Select a part of the screen. For another window: win+shift+s there, then alt+v here.",
-                "Выделите область экрана. Для другого окна: win+shift+s в нём, затем alt+v здесь.",
+                "Select a part of the screen. For another window: win+shift+s there, then ctrl+v here.",
+                "Выделите область экрана. Для другого окна: win+shift+s в нём, затем ctrl+v здесь.",
             )
         } else {
             tr("Select a part of the screen.", "Выделите область экрана.")
@@ -2408,6 +2454,9 @@ impl App {
         match msg {
             UiMsg::Agent(e) => self.on_agent(e),
             UiMsg::Side(round, e) => self.on_side(round, e),
+            UiMsg::Voice(round, said) => self.on_said(round, said),
+            UiMsg::VoiceFile(state) => self.on_voice_file(state),
+            UiMsg::VoiceReady => self.on_voice_ready(),
             UiMsg::Models { provider, result } => {
                 let entry = self.cfg.provider_entry(&provider).cloned();
                 let current = (self.status.provider.clone(), self.status.model.clone());
@@ -2665,6 +2714,17 @@ impl App {
         let args = &*self.input.chips.expand(raw_args);
         match name {
             "settings" | "config" => self.overlay = Overlay::Settings(SettingsMenu::default()),
+            "voice" => match voice::find(args) {
+                Some(l) => self.choose_voice_language(l),
+                None if args.is_empty() => self.open_voice_languages(),
+                None => {
+                    self.open_voice_languages();
+                    if let Overlay::Picker(p) = &mut self.overlay {
+                        (p.filter, p.sel) = (args.to_string(), 0);
+                    }
+                }
+            },
+            "keys" => self.open_shortcuts(0),
             "paste" => self.paste_clipboard(true).await,
             "screenshot" => self.take_screenshot(),
             "copy" => self.copy_answer(args),
@@ -2995,7 +3055,7 @@ impl App {
     fn help_text(&self) -> String {
         let mut s = format!("{}\n", tr("Keys", "Клавиши"));
         for (key, en, ru) in KEYS {
-            s.push_str(&format!("  {key:<16} {}\n", tr(en, ru)));
+            s.push_str(&format!("  {:<16} {}\n", self.keys.shown(key), self.keys.shown(tr(en, ru))));
         }
         s.push_str(tr("\nDrop an image file onto the window to attach it.\n", "\nФайл картинки можно перетащить в окно терминала.\n"));
         s.push_str(&format!("\n{}\n", tr("Commands", "Команды")));
@@ -3011,7 +3071,8 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("enter", "send (queued while nyxar works)", "отправить (пока nyxar занят, встаёт в очередь)"),
     ("shift+enter", "new line (also alt+enter, ctrl+j, \\ then enter)", "новая строка (ещё alt+enter, ctrl+j, \\ и enter)"),
     ("ctrl+v", "paste; long text folds, paste again to unfold it", "вставить; длинный текст свернётся, повторная вставка развернёт"),
-    ("alt+v", "attach the image from the clipboard", "прикрепить картинку из буфера"),
+    ("f4", "hold and speak; tap to speak until the next tap", "зажать и говорить; короткое нажатие: до следующего"),
+    ("ctrl+v / alt+v", "attach the image from the clipboard", "прикрепить картинку из буфера"),
     ("alt+s", "take a screenshot and attach it", "сделать скриншот и прикрепить"),
     ("alt+c", "copy the last answer", "скопировать последний ответ"),
     ("ctrl+z / ctrl+y", "undo / redo in the prompt", "отменить / вернуть правку в поле ввода"),
@@ -3229,6 +3290,73 @@ mod tests {
         assert_eq!(saved.budget_usd, Some(5.0));
         assert_eq!(saved.model, "saved-model");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn spoken_words_land_at_the_cursor() {
+        let mut app = test_app();
+        app.input.set("fix  now");
+        for _ in 0..4 {
+            app.input.left();
+        }
+        app.begin_dictation(Instant::now());
+        app.on_said(1, Said::Text("the lo".into()));
+        app.on_said(1, Said::Text("the login".into()));
+        assert_eq!((app.input.text().as_str(), app.input.cursor), ("fix the login now", 13));
+        // Typing waits until the words are there.
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE).await;
+        app.on_event(Event::Paste("paste".into())).await;
+        app.on_said(1, Said::Done(Ok("The login page".into())));
+        assert_eq!(app.input.text(), "fix The login page now");
+        assert!(!app.voice.is_on());
+        app.input.undo();
+        assert_eq!(app.input.text(), "fix  now");
+
+        // Esc takes the words back, also those still on their way.
+        app.begin_dictation(Instant::now());
+        app.on_said(2, Said::Text("nonsense".into()));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        app.on_said(2, Said::Done(Ok("nonsense".into())));
+        assert_eq!(app.input.text(), "fix  now");
+
+        // Enter sends as soon as the last words are there.
+        app.input.clear();
+        app.begin_dictation(Instant::now());
+        let round = 4;
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        app.send_spoken().await;
+        app.on_said(round, Said::Done(Ok("/lang it".into())));
+        assert_eq!(app.input.text(), "/lang it");
+        app.input.set("/keys");
+        app.send_spoken().await;
+        assert!(matches!(&app.overlay, Overlay::Picker(p) if p.kind == PickKind::Shortcut));
+    }
+
+    #[tokio::test]
+    async fn a_shortcut_moves_to_another_key() {
+        let mut app = test_app();
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE).await;
+        assert!(matches!(app.overlay, Overlay::VoiceOffer(_)), "nothing is downloaded unasked");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+
+        app.command("keys", "").await;
+        for _ in 0..10 {
+            press(&mut app, KeyCode::Down, KeyModifiers::NONE).await;
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert!(matches!(&app.overlay, Overlay::Rebind(r) if SHORTCUTS[r.shortcut].0 == "help"));
+        // Taken by another one, and by typing.
+        for code in [KeyCode::F(2), KeyCode::Char('h')] {
+            press(&mut app, code, KeyModifiers::NONE).await;
+            assert!(matches!(&app.overlay, Overlay::Rebind(r) if r.problem.is_some()));
+        }
+        press(&mut app, KeyCode::Char('р'), KeyModifiers::ALT).await;
+        assert_eq!(app.cfg.keys["help"], "alt+h");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE).await;
+        assert!(matches!(app.overlay, Overlay::None));
+        press(&mut app, KeyCode::Char('h'), KeyModifiers::ALT).await;
+        assert!(matches!(&app.overlay, Overlay::Text { body, .. } if body.contains("alt+h / f2")));
     }
 
     #[tokio::test]

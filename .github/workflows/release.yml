@@ -44,7 +44,7 @@ jobs:
         run: |
           name="nyxar-${TAG}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp README.md LICENSE "dist/$name/"
+          cp README.md LICENSE THIRD-PARTY.md "dist/$name/"
           if [ "${{ matrix.archive }}" = "zip" ]; then
             cp "target/${{ matrix.target }}/release/nyxar.exe" "dist/$name/"
             (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null)
@@ -126,7 +126,7 @@ jobs:
         run: |
           name="nyxar-${TAG}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp README.md LICENSE "target/${{ matrix.target }}/release/nyxar" "dist/$name/"
+          cp README.md LICENSE THIRD-PARTY.md "target/${{ matrix.target }}/release/nyxar" "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           gh release upload "$TAG" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" --clobber

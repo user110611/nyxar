@@ -17,19 +17,21 @@ base64 = "0.23.1"
 chrono = "0.4.46"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = { version = "0.29.0", features = ["event-stream"] }
+flate2 = "1.1.11"
 futures = "0.3.34"
 getrandom = "0.4.4"
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-nyxar-config = { version = "0.8.0", path = "../nyxar-config" }
-nyxar-core = { version = "0.8.0", path = "../nyxar-core" }
-nyxar-mcp = { version = "0.8.0", path = "../nyxar-mcp" }
-nyxar-providers = { version = "0.8.0", path = "../nyxar-providers" }
-nyxar-store = { version = "0.8.0", path = "../nyxar-store" }
+nyxar-config = { version = "0.9.0", path = "../nyxar-config" }
+nyxar-core = { version = "0.9.0", path = "../nyxar-core" }
+nyxar-mcp = { version = "0.9.0", path = "../nyxar-mcp" }
+nyxar-providers = { version = "0.9.0", path = "../nyxar-providers" }
+nyxar-store = { version = "0.9.0", path = "../nyxar-store" }
 ratatui = "0.30.2"
 reqwest = "0.13.5"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+tinyasr = { path = "../../vendor/tinyasr" }
 tokio = { version = "1.54.2", features = ["full"] }
 unicode-width = "0.2.3"
 
@@ -38,9 +40,8 @@ winresource = "0.1.34"
 
 [target."cfg(windows)".dependencies]
 clipboard-win = "5.5"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Media", "Win32_Media_Audio", "Win32_Security", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [target."cfg(not(windows))".dependencies]
-flate2 = "1.1.11"
 tar = { version = "0.4.47", default-features = false }

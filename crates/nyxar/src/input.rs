@@ -28,6 +28,9 @@ pub struct Input {
     undo: Vec<(Vec<char>, usize)>,
     redo: Vec<(Vec<char>, usize)>,
     last_edit: Option<Edit>,
+    /// Where the words being spoken stand: their start and how many
+    /// characters they take.
+    dictated: Option<(usize, usize)>,
     /// Columns the text was last laid out in.
     width: usize,
 }
@@ -150,6 +153,36 @@ impl Input {
         let n = clean.len();
         self.chars.splice(self.cursor..self.cursor, clean);
         self.cursor += n;
+    }
+
+    /// From now on `hear` puts what is said at the cursor. All of it undoes
+    /// as one edit.
+    pub fn begin_dictation(&mut self) {
+        self.remember(Edit::Other);
+        self.dictated = Some((self.cursor, 0));
+    }
+
+    /// Puts the words said so far in place of those before.
+    pub fn hear(&mut self, said: &str) {
+        let Some((start, n)) = self.dictated else { return };
+        let (start, end) = (start.min(self.chars.len()), (start + n).min(self.chars.len()));
+        let mut words: Vec<char> = said.trim().chars().filter(|&c| c == '\n' || !(c.is_control() || is_chip(c))).collect();
+        if !words.is_empty() {
+            if start > 0 && !self.chars[start - 1].is_whitespace() {
+                words.insert(0, ' ');
+            }
+            if self.chars.get(end).is_some_and(|c| !c.is_whitespace()) {
+                words.push(' ');
+            }
+        }
+        self.cursor = start + words.len();
+        self.dictated = Some((start, words.len()));
+        self.chars.splice(start..end, words);
+    }
+
+    pub fn end_dictation(&mut self) {
+        self.dictated = None;
+        self.last_edit = None;
     }
 
     /// Inserts an attachment, set apart from the words around it.

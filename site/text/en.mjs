@@ -32,7 +32,7 @@ export default {
       command: { tab: 'Commands', notes: ['Type letters and the list narrows down. Try /help, /cost or /yux.'] },
       attach: { tab: 'Images and logs', notes: [
         'Start writing a question.',
-        'alt+v attaches the clipboard image, alt+s captures the screen.',
+        'ctrl+v attaches the clipboard image, alt+s captures the screen.',
         'A long log folds into a label, and the model still gets all of it.',
         'nyxar looks at the picture and fixes the styles.',
       ] },
@@ -63,6 +63,7 @@ export default {
       ['Connects to MCP', 'GitHub, databases, a browser: any MCP server goes into the config file.'],
       ['Learns your commands', 'A Markdown file in .nyxar/commands becomes a command of the project.'],
       ['Works in scripts', 'nyxar -p "find TODO" --json prints events for CI.'],
+      ['Listens to you', 'Hold f4 and speak: your words appear in the prompt. It understands 75 languages and works offline.'],
       ['Updates in place', '/update installs the new version and returns you to the same conversation.'],
       ['Speaks three languages', 'The interface comes in English, Russian and Italian.'],
     ],
@@ -81,7 +82,7 @@ export default {
     score: 'Fireflies',
     moods: [
       ['think', 'Thinking'], ['read', 'Searching files'], ['write', 'Editing a file'], ['work', 'Running a command'],
-      ['talk', 'Answering'], ['ask', 'Needs permission'], ['done', 'Done'], ['limit', 'Rate limit'],
+      ['talk', 'Answering'], ['listen', 'Listening'], ['ask', 'Needs permission'], ['done', 'Done'], ['limit', 'Rate limit'],
       ['fail', 'Error'], ['love', 'Petted'], ['dance', 'Dancing'], ['party', 'Celebrating'], ['swing', 'Swinging'], ['sleep', 'Asleep'],
     ],
     love: ['That is nice!', 'More!', 'Behind the ear, yes.'],

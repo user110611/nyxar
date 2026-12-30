@@ -31,7 +31,7 @@ export default {
       command: { tab: 'Perintah', notes: ['Ketik huruf dan daftarnya menyempit. Coba /help, /cost, atau /yux.'] },
       attach: { tab: 'Gambar dan log', notes: [
         'Mulailah menulis pertanyaan.',
-        'alt+v melampirkan gambar dari papan klip, alt+s menangkap layar.',
+        'ctrl+v melampirkan gambar dari papan klip, alt+s menangkap layar.',
         'Log panjang dilipat menjadi label, tetapi model tetap menerima semuanya.',
         'nyxar melihat gambar dan memperbaiki gayanya.',
       ] },
@@ -62,6 +62,7 @@ export default {
       ['Terhubung ke MCP', 'GitHub, basis data, peramban: server MCP apa pun bisa ditambahkan di file konfigurasi.'],
       ['Mempelajari perintah Anda', 'File Markdown di .nyxar/commands menjadi perintah proyek.'],
       ['Bekerja di skrip', 'nyxar -p "find TODO" --json mengeluarkan peristiwa untuk CI.'],
+      ['Mendengarkan Anda', 'Tahan f4 lalu bicara: kata-kata Anda muncul di kolom input. Memahami 75 bahasa dan bekerja tanpa internet.'],
       ['Memperbarui di tempat', '/update memasang versi baru dan kembali ke percakapan yang sama.'],
       ['Berbicara tiga bahasa', 'Antarmuka program tersedia dalam bahasa Inggris, Rusia, dan Italia.'],
     ],
@@ -80,7 +81,7 @@ export default {
     score: 'Kunang-kunang',
     moods: [
       ['think', 'Berpikir'], ['read', 'Mencari di file'], ['write', 'Mengedit file'], ['work', 'Menjalankan perintah'],
-      ['talk', 'Menjawab'], ['ask', 'Menunggu izin'], ['done', 'Selesai'], ['limit', 'Batas'],
+      ['talk', 'Menjawab'], ['listen', 'Mendengarkan'], ['ask', 'Menunggu izin'], ['done', 'Selesai'], ['limit', 'Batas'],
       ['fail', 'Galat'], ['love', 'Dielus'], ['dance', 'Menari'], ['party', 'Merayakan'], ['swing', 'Berayun'], ['sleep', 'Tidur'],
     ],
     love: ['Enak sekali!', 'Lagi!', 'Di belakang telinga, ya.'],

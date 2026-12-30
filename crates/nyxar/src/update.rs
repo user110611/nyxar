@@ -115,9 +115,30 @@ pub async fn install(version: &str, progress: impl Fn(u8)) -> Result<()> {
 }
 
 async fn download(url: &str, progress: impl Fn(u8)) -> Result<Vec<u8>> {
-    let client = client()?;
-    let sums = client.get(format!("{url}.sha256")).send().await?.error_for_status()?.text().await?;
-    let mut file = client.get(url).send().await?.error_for_status()?;
+    let sums = client()?.get(format!("{url}.sha256")).send().await?.error_for_status()?.text().await?;
+    let bytes = get(url, |n, size| {
+        if let Some(size) = size.filter(|s| *s > 0) {
+            progress((n * 100 / size).min(100) as u8);
+        }
+    })
+    .await?;
+    if sums.split_whitespace().next().is_none_or(|s| !s.eq_ignore_ascii_case(&checksum(&bytes))) {
+        bail!(damaged());
+    }
+    Ok(bytes)
+}
+
+pub fn damaged() -> &'static str {
+    tr("The download is damaged, try again.", "Файл скачался с ошибкой, попробуйте ещё раз.")
+}
+
+pub fn checksum(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Downloads a file. `progress` gets the bytes so far and the size, if known.
+pub async fn get(url: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Vec<u8>> {
+    let mut file = client()?.get(url).send().await?.error_for_status()?;
     let size = file.content_length();
     let mut bytes = Vec::new();
     while let Some(chunk) = file.chunk().await? {
@@ -125,13 +146,7 @@ async fn download(url: &str, progress: impl Fn(u8)) -> Result<Vec<u8>> {
         if bytes.len() as u64 > MAX_BYTES {
             bail!("{url}: too large");
         }
-        if let Some(size) = size.filter(|s| *s > 0) {
-            progress((bytes.len() as u64 * 100 / size).min(100) as u8);
-        }
-    }
-    let sum: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    if sums.split_whitespace().next().is_none_or(|s| !s.eq_ignore_ascii_case(&sum)) {
-        bail!(tr("The download is damaged, try again.", "Файл скачался с ошибкой, попробуйте ещё раз."));
+        progress(bytes.len() as u64, size);
     }
     Ok(bytes)
 }

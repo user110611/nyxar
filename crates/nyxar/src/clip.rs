@@ -66,6 +66,17 @@ pub fn has_image() -> bool {
     false
 }
 
+/// Whether there is a picture and nothing that a terminal would paste.
+pub fn has_only_image() -> bool {
+    #[cfg(windows)]
+    {
+        use clipboard_win::formats::{CF_HDROP, CF_UNICODETEXT};
+        has_image() && ![CF_HDROP, CF_UNICODETEXT].into_iter().any(clipboard_win::raw::is_format_avail)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Lets the user select a part of the screen. None when they cancel.
 #[cfg(windows)]
 pub async fn screenshot() -> Result<Option<Image>> {

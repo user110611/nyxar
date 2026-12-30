@@ -31,7 +31,7 @@ export default {
       command: { tab: 'Commandes', notes: ['Tapez des lettres, la liste se réduit. Essayez /help, /cost ou /yux.'] },
       attach: { tab: 'Images et logs', notes: [
         'Commencez à écrire une question.',
-        "alt+v joint l'image du presse-papiers, alt+s capture l'écran.",
+        "ctrl+v joint l'image du presse-papiers, alt+s capture l'écran.",
         'Un long log se replie en étiquette, mais le modèle le reçoit en entier.',
         "nyxar regarde l'image et corrige les styles.",
       ] },
@@ -62,6 +62,7 @@ export default {
       ['Se connecte à MCP', "GitHub, bases de données, navigateur : tout serveur MCP s'ajoute dans le fichier de configuration."],
       ['Apprend vos commandes', 'Un fichier Markdown dans .nyxar/commands devient une commande du projet.'],
       ['Marche dans les scripts', 'nyxar -p "find TODO" --json produit des événements pour la CI.'],
+      ['Vous écoute', 'Maintenez f4 et parlez : vos mots apparaissent dans le champ de saisie. 75 langues, sans connexion.'],
       ['Se met à jour sur place', '/update installe la nouvelle version et vous ramène à la même conversation.'],
       ['Parle trois langues', "L'interface du programme existe en anglais, en russe et en italien."],
     ],
@@ -80,7 +81,7 @@ export default {
     score: 'Lucioles',
     moods: [
       ['think', 'Réfléchit'], ['read', 'Cherche dans les fichiers'], ['write', 'Modifie un fichier'], ['work', 'Lance une commande'],
-      ['talk', 'Répond'], ['ask', 'Demande la permission'], ['done', 'Terminé'], ['limit', 'Limite'],
+      ['talk', 'Répond'], ['listen', 'Écoute'], ['ask', 'Demande la permission'], ['done', 'Terminé'], ['limit', 'Limite'],
       ['fail', 'Erreur'], ['love', 'Caressé'], ['dance', 'Danse'], ['party', 'Fait la fête'], ['swing', 'Se balance'], ['sleep', 'Dort'],
     ],
     love: ['Ça fait du bien !', 'Encore !', "Derrière l'oreille, oui."],

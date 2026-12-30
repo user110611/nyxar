@@ -31,7 +31,7 @@ export default {
       command: { tab: 'Befehle', notes: ['Tippe Buchstaben, und die Liste wird kürzer. Probier /help, /cost oder /yux.'] },
       attach: { tab: 'Bilder und Logs', notes: [
         'Fang an, eine Frage zu schreiben.',
-        'alt+v hängt das Bild aus der Zwischenablage an, alt+s macht einen Screenshot.',
+        'ctrl+v hängt das Bild aus der Zwischenablage an, alt+s macht einen Screenshot.',
         'Ein langes Log wird zu einem Etikett, das Modell bekommt es trotzdem ganz.',
         'nyxar sieht sich das Bild an und korrigiert die Styles.',
       ] },
@@ -62,6 +62,7 @@ export default {
       ['Verbindet sich mit MCP', 'GitHub, Datenbanken, ein Browser: Jeder MCP-Server kommt in die Konfigurationsdatei.'],
       ['Lernt deine Befehle', 'Eine Markdown-Datei in .nyxar/commands wird zu einem Befehl des Projekts.'],
       ['Arbeitet in Skripten', 'nyxar -p "find TODO" --json gibt Ereignisse für CI aus.'],
+      ['Hört dir zu', 'Halte f4 und sprich: Deine Worte erscheinen im Eingabefeld. Versteht 75 Sprachen und läuft offline.'],
       ['Aktualisiert sich selbst', '/update installiert die neue Version und bringt dich ins selbe Gespräch zurück.'],
       ['Spricht drei Sprachen', 'Die Oberfläche des Programms gibt es auf Englisch, Russisch und Italienisch.'],
     ],
@@ -80,7 +81,7 @@ export default {
     score: 'Glühwürmchen',
     moods: [
       ['think', 'Denkt nach'], ['read', 'Sucht in Dateien'], ['write', 'Ändert eine Datei'], ['work', 'Führt einen Befehl aus'],
-      ['talk', 'Antwortet'], ['ask', 'Braucht Erlaubnis'], ['done', 'Fertig'], ['limit', 'Limit'],
+      ['talk', 'Antwortet'], ['listen', 'Hört zu'], ['ask', 'Braucht Erlaubnis'], ['done', 'Fertig'], ['limit', 'Limit'],
       ['fail', 'Fehler'], ['love', 'Gestreichelt'], ['dance', 'Tanzt'], ['party', 'Feiert'], ['swing', 'Schaukelt'], ['sleep', 'Schläft'],
     ],
     love: ['Das tut gut!', 'Mehr!', 'Hinterm Ohr, ja.'],

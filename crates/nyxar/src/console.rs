@@ -14,7 +14,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{
@@ -24,7 +24,7 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
 
-use crate::keys::is_altgr;
+use crate::keys::{is_altgr, is_talk};
 
 /// How long to wait for the key after a typed one, in milliseconds.
 const NEXT_KEY: u32 = 4;
@@ -75,6 +75,9 @@ fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Resu
     let mut burst = Burst::default();
     let mut high = None;
     let mut held = false;
+    // The key to speak while it is down, as only its release matters.
+    let mut talk: Option<(u16, KeyEvent)> = None;
+    let mut taken = TakenPaste::default();
     let mut out = Vec::new();
     // SAFETY: an all-zero INPUT_RECORD is valid, the buffer is CHUNK records
     // long, and each union is read as the kind EventType names.
@@ -107,7 +110,22 @@ fn read(tx: &UnboundedSender<io::Result<Event>>, stop: &OwnedHandle) -> io::Resu
                                 unit: k.uChar.UnicodeChar,
                                 state: k.dwControlKeyState,
                             };
+                            if !key.down
+                                && let Some((_, k)) = talk.take_if(|(vk, _)| *vk == key.vk)
+                            {
+                                burst.end(&mut out);
+                                out.push(Event::Key(KeyEvent { kind: KeyEventKind::Release, ..k }));
+                                continue;
+                            }
+                            if taken.is_over(key) {
+                                burst.end(&mut out);
+                                out.push(Event::Key(KeyEvent { kind: KeyEventKind::Release, ..KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL) }));
+                                continue;
+                            }
                             let Some(event) = key.event(&mut high) else { continue };
+                            if key.down && is_talk(&event) {
+                                talk = Some((key.vk, event));
+                            }
                             for _ in 0..k.wRepeatCount.max(1) {
                                 burst.push(event, key.unit, &mut out);
                             }
@@ -164,6 +182,37 @@ fn left_button(m: &MOUSE_EVENT_RECORD, held: &mut bool) -> Option<MouseEventKind
         (true, true) => Some(MouseEventKind::Drag(MouseButton::Left)),
         (true, false) => Some(MouseEventKind::Up(MouseButton::Left)),
         (false, false) => None,
+    }
+}
+
+/// Notices a ctrl+v that the terminal kept for itself.
+///
+/// Windows Terminal and the older console paste the text of the clipboard on
+/// their own, and do nothing when there is only a picture. The program then
+/// sees ctrl going down and v going up, but never v going down.
+#[derive(Default)]
+struct TakenPaste {
+    ctrl: bool,
+    v: bool,
+}
+
+impl TakenPaste {
+    /// Whether this event ends such a ctrl+v.
+    fn is_over(&mut self, key: Key) -> bool {
+        const CTRL: u16 = 0x11;
+        const V: u16 = 0x56;
+        match (key.vk, key.down) {
+            // It may go up before v does.
+            (CTRL, down) => self.ctrl |= down,
+            (V, false) => {
+                let ctrl = std::mem::take(&mut self.ctrl);
+                let mods = modifiers(key.state) - KeyModifiers::CONTROL;
+                return !std::mem::take(&mut self.v) && ctrl && mods.is_empty();
+            }
+            (vk, true) => (self.v, self.ctrl) = (vk == V, false),
+            _ => {}
+        }
+        false
     }
 }
 
@@ -340,6 +389,23 @@ mod tests {
         }
         burst.end(&mut out);
         out
+    }
+
+    #[test]
+    fn notices_a_paste_that_the_terminal_took() {
+        let taken = |keys: &[(u16, bool, u32)]| {
+            let mut t = TakenPaste::default();
+            keys.iter().filter(|&&(vk, down, state)| t.is_over(Key { down, vk, unit: 0, state })).count()
+        };
+        let c = LEFT_CTRL_PRESSED;
+        assert_eq!(taken(&[(0x11, true, c), (0x56, false, c), (0x11, false, 0)]), 1);
+        assert_eq!(taken(&[(0x11, true, c), (0x11, false, 0), (0x56, false, 0)]), 1);
+        assert_eq!(taken(&[(0x11, true, c), (0x56, false, c), (0x56, false, c)]), 1);
+        // The program got all of it, or it was another key.
+        assert_eq!(taken(&[(0x11, true, c), (0x56, true, c), (0x56, true, c), (0x56, false, c), (0x11, false, 0)]), 0);
+        assert_eq!(taken(&[(0x56, true, 0), (0x56, false, 0)]), 0);
+        assert_eq!(taken(&[(0x11, true, c), (0x43, true, c), (0x43, false, c), (0x56, false, 0)]), 0);
+        assert_eq!(taken(&[(0x11, true, c), (0x10, true, c | SHIFT_PRESSED), (0x56, false, c | SHIFT_PRESSED)]), 0);
     }
 
     fn key(code: KeyCode, m: KeyModifiers) -> Event {

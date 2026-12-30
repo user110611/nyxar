@@ -18,6 +18,10 @@ pub enum Id {
     PasteLines,
     Updates,
     Pet,
+    Voice,
+    VoiceLanguage,
+    VoiceKey,
+    Shortcuts,
     Model,
     Effort,
     SmallModel,
@@ -46,15 +50,16 @@ pub enum Kind {
 }
 
 /// The menu: sections in order, with their settings.
-pub const SECTIONS: [&[Id]; 4] = [
-    &[Id::Language, Id::Theme, Id::Palette, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates],
+pub const SECTIONS: [&[Id]; 5] = [
+    &[Id::Language, Id::Theme, Id::Palette, Id::Mouse, Id::PasteLines, Id::Bell, Id::Pet, Id::Updates, Id::Shortcuts],
+    &[Id::Voice, Id::VoiceLanguage, Id::VoiceKey],
     &[Id::Model, Id::Answer, Id::Window, Id::PriceIn, Id::PriceOut, Id::Effort, Id::Temperature, Id::Fallback, Id::Team, Id::SmallModel, Id::Keys],
     &[Id::Mode, Id::Allow, Id::Budget],
     &[Id::File],
 ];
 
 pub fn section_title(i: usize) -> &'static str {
-    [tr("Interface", "Интерфейс"), tr("Model", "Модель"), tr("Permissions and limits", "Права и лимиты"), tr("Everything else", "Всё остальное")][i]
+    [tr("Interface", "Интерфейс"), tr("Voice", "Голос"), tr("Model", "Модель"), tr("Permissions and limits", "Права и лимиты"), tr("Everything else", "Всё остальное")][i]
 }
 
 pub fn all() -> Vec<Id> {
@@ -131,12 +136,12 @@ impl Id {
             Self::Language => Kind::Choice(i18n::LANGUAGES),
             Self::Theme => Kind::Choice(&["mono_dark", "mono_light"]),
             Self::Palette => Kind::Choice(&["traffic", "neon", "acid", "amber", "classic", "soft"]),
-            Self::Mouse | Self::Bell | Self::Updates | Self::Pet => Kind::Choice(ON_OFF),
+            Self::Mouse | Self::Bell | Self::Updates | Self::Pet | Self::Voice => Kind::Choice(ON_OFF),
             Self::PasteLines => Kind::Choice(&["1", "3", "5", "10", "20", "0"]),
             Self::Effort => Kind::Choice(&EFFORTS),
             Self::Mode => Kind::Choice(&["ask", "accept_edits", "bypass", "plan"]),
             Self::SmallModel | Self::Allow | Self::Budget | Self::Answer | Self::Window | Self::PriceIn | Self::PriceOut | Self::Temperature | Self::Fallback => Kind::Text,
-            Self::Model | Self::Team | Self::Keys | Self::File => Kind::Open,
+            Self::Model | Self::Team | Self::Keys | Self::File | Self::VoiceLanguage | Self::VoiceKey | Self::Shortcuts => Kind::Open,
         }
     }
 
@@ -149,6 +154,10 @@ impl Id {
             Self::Bell => tr("Sound", "Звук"),
             Self::PasteLines => tr("Fold pastes", "Сворачивать вставки"),
             Self::Pet => tr("Yux the bat", "Летучая мышь Юкс"),
+            Self::Voice => tr("Voice input", "Голосовой ввод"),
+            Self::VoiceLanguage => tr("Language to speak", "Язык голосового ввода"),
+            Self::VoiceKey => tr("Key to hold", "Клавиша записи"),
+            Self::Shortcuts => tr("Shortcuts", "Горячие клавиши"),
             Self::Updates => tr("Look for updates", "Искать обновления"),
             Self::Model => tr("Model", "Модель"),
             Self::Effort => tr("Effort", "Размышление"),
@@ -189,6 +198,19 @@ impl Id {
                 "Yux sits next to the prompt and shows what nyxar is doing. Needs a window 76 columns wide.",
                 "Юкс сидит рядом с полем ввода и показывает, чем занят nyxar. Нужно окно шириной от 76 символов.",
             ),
+            Self::Voice => tr(
+                "Hold the key, or press the button at the prompt, and speak. The text is made on this computer.",
+                "Зажмите клавишу или нажмите кнопку у поля ввода и говорите. Речь распознаётся на вашем компьютере.",
+            ),
+            Self::VoiceLanguage => tr(
+                "What you speak, whatever the interface is in. A new language downloads once, 30 to 40 MB.",
+                "На каком языке вы говорите, независимо от языка интерфейса. Новый язык скачается один раз, 30–40 МБ.",
+            ),
+            Self::VoiceKey => tr(
+                "Held, it records until you let go. Tapped, until you press it again.",
+                "Зажата: запись идёт, пока не отпустите. Нажата коротко: до следующего нажатия.",
+            ),
+            Self::Shortcuts => tr("Move any shortcut to another key.", "Любую горячую клавишу можно сменить."),
             Self::Updates => tr(
                 "Asks GitHub about a new version now and then. Nothing is installed until you enter /update.",
                 "Иногда спрашивает GitHub о новой версии. Ничего не ставится, пока вы не введёте /update.",
@@ -258,6 +280,11 @@ impl Id {
             Self::PasteLines => c.paste_lines.to_string(),
             Self::Updates => on_off(c.check_updates),
             Self::Pet => on_off(c.pet),
+            Self::Voice => on_off(c.voice),
+            Self::VoiceLanguage => c.voice_language.clone(),
+            Self::VoiceKey => c.keys.get("voice").cloned().unwrap_or_else(|| crate::keys::SHORTCUTS[crate::keys::VOICE].1.into()),
+            // All but the one above, which has a row of its own.
+            Self::Shortcuts => c.keys.iter().filter(|(n, _)| *n != "voice").map(|(_, k)| k.as_str()).collect::<Vec<_>>().join(", "),
             Self::Model => c.model.clone(),
             Self::Effort => c.effort.clone(),
             Self::SmallModel => c.small_model.clone().unwrap_or_default(),
@@ -290,6 +317,8 @@ impl Id {
             Self::PasteLines => c.paste_lines = value.parse()?,
             Self::Updates => c.check_updates = value == "on",
             Self::Pet => c.pet = value == "on",
+            Self::Voice => c.voice = value == "on",
+            Self::VoiceLanguage => c.voice_language = value.into(),
             Self::Effort => c.effort = value.into(),
             Self::SmallModel => c.small_model = (!value.is_empty()).then(|| value.into()),
             Self::Mode => c.permission_mode = value.into(),
@@ -332,7 +361,7 @@ impl Id {
                 c.team = team;
             }
             // Chosen in their own menus.
-            Self::Model | Self::Keys | Self::File => {}
+            Self::Model | Self::Keys | Self::File | Self::VoiceKey | Self::Shortcuts => {}
         }
         Ok(())
     }
@@ -352,8 +381,11 @@ impl Id {
             (Self::Palette, "amber") => tr("amber", "янтарь").into(),
             (Self::Palette, "classic") => tr("classic terminal", "классика терминала").into(),
             (Self::Palette, "soft") => tr("soft", "мягкие").into(),
-            (Self::Mouse | Self::Bell | Self::Updates | Self::Pet, "on") => tr("on", "вкл").into(),
-            (Self::Mouse | Self::Bell | Self::Updates | Self::Pet, _) => tr("off", "выкл").into(),
+            (Self::Mouse | Self::Bell | Self::Updates | Self::Pet | Self::Voice, "on") => tr("on", "вкл").into(),
+            (Self::Mouse | Self::Bell | Self::Updates | Self::Pet | Self::Voice, _) => tr("off", "выкл").into(),
+            (Self::VoiceLanguage, "") => format!("{} · {}", tr("as the interface", "как интерфейс"), crate::voice::language(c).name),
+            (Self::VoiceLanguage, _) => crate::voice::language(c).name.into(),
+            (Self::Shortcuts, "") => tr("the usual ones", "обычные").into(),
             (Self::PasteLines, "0") => tr("never", "никогда").into(),
             (Self::PasteLines, "1") => tr("over 1 line", "длиннее 1 строки").into(),
             (Self::PasteLines, n) => format!("{} {n} {}", tr("over", "длиннее"), tr("lines", "строк")),

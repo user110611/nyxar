@@ -45,6 +45,8 @@ pub enum Mood {
     Work,
     /// The answer is being written.
     Talk,
+    /// The user speaks.
+    Listen,
     /// nyxar waits for a permission.
     Ask,
     Done,
@@ -379,6 +381,21 @@ pub fn frame(mood: Mood, t: u64) -> Frame {
         }
         Mood::Work => Pose { x: [2, 3, 4, 3, 2, 1, 0, 1][step(360, 8) as usize], ..Pose::flying(flap(90)) }.draw(),
         Mood::Talk => Pose { mouth: step(180, 2) == 0, ..Pose::wings(if step(720, 2) == 0 { Spread } else { Mid }) }.draw(),
+        Mood::Listen => {
+            // A wing behind the ear; the sound comes in from the right.
+            let near = step(180, 4) as usize;
+            let eyes = match t % 4320 {
+                2700..2850 => Eyes::Closed,
+                2850.. => Eyes::Up,
+                _ => Eyes::Right,
+            };
+            let ears = if near == 3 { Ears::Twitch } else { Ears::Up };
+            let mut f = Pose { x: 0, left: Folded, right: Up, eyes, ears, mouth: step(2160, 3) == 1, ..Pose::default() }.draw();
+            for (at, p) in [(18 - near, Px::Ok), (22 - near, Px::Shade)] {
+                f = f.dot(at, 2, p).dot(at, 3, p).dot(at + 1, 1, p).dot(at + 1, 4, p);
+            }
+            f
+        }
         Mood::Ask => {
             let right = if step(270, 2) == 0 { Up } else { Spread };
             let f = Pose { left: Folded, right, glow: Px::Warn, ..Pose::default() }.draw();
@@ -597,7 +614,7 @@ impl Pet {
         let (mood, since) = match self.act {
             // A question to the user comes first.
             // Games end at once when there is something to do.
-            Some((m, at)) if base != Mood::Ask && !(base != Mood::Idle && matches!(m, Mood::Hunt | Mood::Hop | Mood::Swing)) => (m, Some(at)),
+            Some((m, at)) if !matches!(base, Mood::Ask | Mood::Listen) && !(base != Mood::Idle && matches!(m, Mood::Hunt | Mood::Hop | Mood::Swing)) => (m, Some(at)),
             _ if base == Mood::Idle && now.duration_since(self.active) >= SLEEPY => (Mood::Sleep, None),
             _ => (base, None),
         };
@@ -634,7 +651,8 @@ impl Pet {
 }
 
 #[cfg(test)]
-pub const MOODS: [Mood; 23] = [
+pub const MOODS: [Mood; 24] = [
+    Mood::Listen,
     Mood::Greet, Mood::Idle, Mood::Watch, Mood::Sleep, Mood::Wake, Mood::Think, Mood::Work, Mood::Talk, Mood::Ask, Mood::Done,
     Mood::Limit, Mood::Fail, Mood::Startle, Mood::Love, Mood::Read, Mood::Write, Mood::Fetch, Mood::Loop, Mood::Dance, Mood::Party,
     Mood::Hunt, Mood::Swing, Mood::Hop,

@@ -10,7 +10,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::limits::{report_answer_limit, report_context_window};
+use crate::limits::{is_limit, report_answer_limit, report_context_window, room_for_answer};
 use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, StopReason, StreamEvent, Usage};
 
 pub struct OpenAiProvider {
@@ -21,6 +21,20 @@ pub struct OpenAiProvider {
     http: reqwest::Client,
     /// Models that want `max_completion_tokens` in place of `max_tokens`.
     renamed: Mutex<BTreeSet<String>>,
+    /// The effort a model took in place of the one asked for; empty for
+    /// models that do not take any.
+    efforts: Mutex<BTreeMap<(String, String), String>>,
+}
+
+/// The efforts to try for the one asked for: services know different levels,
+/// and many know none.
+fn lower_efforts(asked: &str) -> Vec<&str> {
+    let known = ["max", "xhigh", "high"];
+    match known.iter().position(|k| *k == asked) {
+        Some(at) => known[at..].iter().copied().chain([""]).collect(),
+        None if asked.is_empty() => vec![""],
+        None => vec![asked, ""],
+    }
 }
 
 impl OpenAiProvider {
@@ -32,6 +46,7 @@ impl OpenAiProvider {
             fallback_models: models,
             http: reqwest::Client::new(),
             renamed: Mutex::default(),
+            efforts: Mutex::default(),
         }
     }
 
@@ -157,7 +172,20 @@ impl Provider for OpenAiProvider {
             body["tools"] = Value::Array(tools);
         }
 
+        let asked = (req.model.clone(), req.effort.clone());
+        let known = self.efforts.lock().unwrap_or_else(|e| e.into_inner()).get(&asked).cloned();
+        let mut efforts = match &known {
+            Some(e) => vec![e.as_str()],
+            None => lower_efforts(&req.effort),
+        };
+
         let resp = loop {
+            match efforts.first() {
+                Some(e) if !e.is_empty() => body["reasoning_effort"] = json!(e),
+                _ => {
+                    body.as_object_mut().and_then(|b| b.remove("reasoning_effort"));
+                }
+            }
             let renamed = self.renamed.lock().unwrap_or_else(|e| e.into_inner()).contains(&req.model);
             let (name, other) = if renamed { ("max_completion_tokens", "max_tokens") } else { ("max_tokens", "max_completion_tokens") };
             body[name] = json!(req.max_tokens);
@@ -166,6 +194,10 @@ impl Provider for OpenAiProvider {
             }
             let resp = self.request(reqwest::Method::POST, "/chat/completions").json(&body).send().await?;
             if resp.status().is_success() {
+                if known.is_none() {
+                    let took = efforts.first().copied().unwrap_or_default().to_string();
+                    self.efforts.lock().unwrap_or_else(|e| e.into_inner()).insert(asked, took);
+                }
                 break resp;
             }
             let status = resp.status();
@@ -175,6 +207,17 @@ impl Provider for OpenAiProvider {
             // The newer OpenAI models know the field by its new name only.
             if !renamed && status == 400 && text.contains("nsupported parameter") && text.contains("max_completion_tokens") {
                 self.renamed.lock().unwrap_or_else(|e| e.into_inner()).insert(req.model.clone());
+                continue;
+            }
+            // The level may be the trouble: a lower one if the answer says so,
+            // else none, which shows whether something else is wrong.
+            if matches!(status.as_u16(), 400 | 404 | 422) && room_for_answer(&text, &req.model, req.max_tokens).is_none() && !is_limit(&text) && efforts.first().is_some_and(|e| !e.is_empty()) {
+                let said = text.to_lowercase();
+                if ["reasoning", "effort", "think"].iter().any(|w| said.contains(w)) && efforts.len() > 1 {
+                    efforts.remove(0);
+                } else {
+                    efforts = vec![""];
+                }
                 continue;
             }
             bail!("{} returned {status}{wait}: {}", self.id, text.chars().take(500).collect::<String>());
@@ -378,6 +421,21 @@ mod tests {
                     let v: Value = serde_json::from_str(&body).unwrap();
                     log.lock().unwrap().push(v.clone());
                     let new = v["model"] == "new";
+                    let effort = v["reasoning_effort"].as_str().unwrap_or_default();
+                    match v["model"].as_str().unwrap_or_default() {
+                        // Knows three levels; knows none and says it; knows none and does not say why.
+                        "levels" if !["", "low", "medium", "high"].contains(&effort) => {
+                            let (status, answer) = bad(format!("Invalid value: '{effort}'. Supported values for reasoning_effort are: 'low', 'medium', and 'high'."));
+                            let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).as_bytes()).await;
+                            continue;
+                        }
+                        "silent" if !effort.is_empty() => {
+                            let (status, answer) = bad("Extra inputs are not permitted".into());
+                            let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).as_bytes()).await;
+                            continue;
+                        }
+                        _ => {}
+                    }
                     match (v["max_tokens"].as_u64(), v["max_completion_tokens"].as_u64()) {
                         (Some(_), _) if new => bad("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.".into()),
                         (Some(n), None) | (None, Some(n)) if n > most => bad(format!("max_tokens: The token limit must be between 16 and {most}.")),
@@ -388,6 +446,34 @@ mod tests {
             }
         });
         (url, seen)
+    }
+
+    #[tokio::test]
+    async fn thinks_as_hard_as_the_model_can() {
+        let (url, seen) = picky(16_384, 512).await;
+        let p = OpenAiProvider::new("picky", &url, None, vec![]);
+        let quiet = tokio::sync::mpsc::unbounded_channel().0;
+        for (model, effort, first, later) in [
+            ("plain", "max", vec!["max"], "max"),
+            ("levels", "max", vec!["max", "xhigh", "high"], "high"),
+            ("levels", "low", vec!["low"], "low"),
+            ("silent", "high", vec!["high", ""], ""),
+        ] {
+            let req = ChatRequest {
+                model: model.into(),
+                system: String::new(),
+                messages: vec![crate::user_text("hi")],
+                tools: vec![],
+                max_tokens: 1000,
+                effort: effort.into(),
+                temperature: None,
+            };
+            for want in [first, vec![later]] {
+                assert_eq!(p.send(&req, &quiet).await.unwrap().text(), "hi");
+                let sent: Vec<_> = std::mem::take(&mut *seen.lock().unwrap()).iter().map(|v| v["reasoning_effort"].as_str().unwrap_or_default().to_string()).collect();
+                assert_eq!(sent, want, "{model} {effort}");
+            }
+        }
     }
 
     #[tokio::test]

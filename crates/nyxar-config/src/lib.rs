@@ -110,6 +110,12 @@ pub struct Config {
     pub check_updates: bool,
     /// Show Yux, the bat next to the prompt.
     pub pet: bool,
+    /// Speak prompts: hold a key and dictate.
+    pub voice: bool,
+    /// The language to speak, such as `uk`; empty for that of the interface.
+    pub voice_language: String,
+    /// Shortcuts moved to other keys, such as `voice = "ctrl+space"`.
+    pub keys: BTreeMap<String, String>,
     pub providers: BTreeMap<String, ProviderEntry>,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub profiles: BTreeMap<String, Profile>,
@@ -146,6 +152,9 @@ impl Default for Config {
             paste_lines: 5,
             check_updates: true,
             pet: true,
+            voice: true,
+            voice_language: String::new(),
+            keys: BTreeMap::new(),
             providers: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             profiles: BTreeMap::new(),
