@@ -53,6 +53,8 @@ nyxar читает и правит файлы, запускает команды
 
 Большую задачу nyxar может разделить между субагентами: до шести копий той же модели работают одновременно, а в чате видно, чем занята каждая и что она изменила. Одни только ищут и читают, другие меняют файлы с теми же правами, что и главный агент. nyxar запускает их сам, когда это полезно, или по просьбе: `/agents задача`.
 
+Для самых сложных задач есть `/ultracode`: модель думает, сколько нужно, сама раздает работу субагентам, до двенадцати одновременно, и дает другим субагентам проверить результат. Субагенты работают с любой моделью, а длина размышления меняется только у Claude. Токенов уходит заметно больше; вернуться к обычной работе можно через `/effort high`.
+
 `/btw` делит окно на две части: справа чат, где можно спрашивать о работе и коде, слева nyxar продолжает задачу. Ответ приходит сразу, ждать конца работы не нужно, и в контекст задачи этот разговор не попадает. `tab` или клик переключает между чатами, `esc` закрывает правый; следующий `/btw` откроет его с того же места.
 
 <p align="center">
@@ -143,7 +145,9 @@ nyxar update                            # обновиться до послед
 
 ## Команды
 
-`/login` `/model` `/team` `/agents` `/effort` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/copy` `/update` `/yux` `/clear` `/quit`
+
+Для выбора хватает первых букв: `/effort hi`, `/mode pl`, `/model qw`. Без уточнения `/effort`, `/mode`, `/lang` и `/profile` показывают список. Выбранная модель остается во всех чатах и после перезапуска.
 
 Ответ команды и вывод `!команды` появляются в окошке над полем ввода и остаются на виду, пока nyxar пишет. `esc` или следующая команда закрывает его, длинный вывод листается колесом или `pgup`, `pgdn`.
 
@@ -156,7 +160,7 @@ nyxar update                            # обновиться до послед
 ```toml
 provider = "anthropic"
 model = "claude-opus-5-5"
-effort = "high"
+effort = "high"                # low | medium | high | xhigh | max | ultracode
 permission_mode = "ask"        # ask | auto | plan | bypass
 language = "ru"                # ru, en или it
 palette = "traffic"            # traffic | neon | acid | amber | classic | soft
@@ -211,6 +215,7 @@ post_tool = ["cargo fmt"]
 
 - Works with Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible endpoint. Switch models live with `/model`.
 - Several models on one task: with `/team add a CSV export with tests` the active model splits the work, the others do their parts at the same time, and it checks the result. `/team` alone picks who helps, from any provider.
+- `/ultracode` for the hardest tasks: the most thinking (with Claude), up to twelve sub-agents at once, and fresh ones that check the result.
 - Sign in with an account: `/login` or `nyxar login` opens OpenRouter in the browser, and there is no key to copy. Keys of the other providers live in the system keychain.
 - Permission modes ask, auto-edit, plan and bypass. Answers: allow once, allow for the session, or deny and explain. Files outside the project folder always need your approval, even to be read. There is no sandbox: an approved command runs with your own rights.
 - Local SQLite sessions with search, fork and `nyxar -c`. `/rewind` restores both files and conversation.

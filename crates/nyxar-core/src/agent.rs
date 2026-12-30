@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::diff::DiffSummary;
 use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, beyond, command_key, decide};
 use crate::prompt::{ASIDE_PROMPT, COMPACT_PROMPT, TITLE_PROMPT, system_prompt};
-use crate::team::{AGENTS_TOOL, Claims, MateState, TEAM_TOOL, agents_tool};
+use crate::team::{AGENTS_TOOL, Claims, MateState, TEAM_TOOL, ULTRACODE, agents_tool};
 use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, target_path, touched_path};
 
 const MAX_STEPS: usize = 150;
@@ -276,7 +276,7 @@ impl Agent {
         // The task list on screen is the lead's.
         let mate = self.name.is_some();
         let mut specs: Vec<ToolSpec> = builtin_tools().iter().filter(|t| !(mate && t.name == "todo_write")).map(|t| t.spec()).collect();
-        specs.extend((!mate).then(agents_tool));
+        specs.extend((!mate).then(|| agents_tool(self.most_agents())));
         specs.extend(self.team_spec());
         for t in self.mcp.tools() {
             specs.push(ToolSpec {
@@ -303,7 +303,7 @@ impl Agent {
             messages: self.messages.clone(),
             tools,
             max_tokens: answer_tokens(&self.model, self.max_tokens),
-            effort: self.effort.clone(),
+            effort: if self.effort == ULTRACODE { "max".into() } else { self.effort.clone() },
             temperature: self.temperature,
         }
     }

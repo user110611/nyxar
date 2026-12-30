@@ -12,7 +12,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Mou
 use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets, mask_key};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
-use nyxar_core::{AGENTS_TOOL, Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, generate_title, is_limit};
+use nyxar_core::{AGENTS_TOOL, Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, ULTRACODE, generate_title, is_limit};
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
     ChatRequest, ChatResponse, ModelInfo, Provider, SharedProvider, StreamEvent, Usage, anthropic_models, build_provider, user_text,
@@ -742,6 +742,19 @@ impl App {
                 .map(|c| (format!("/{}", c.name), c.description.clone()))
                 .collect();
         }
+        // What the command can take, by the letters typed so far.
+        if let Some((name, typed)) = text.strip_prefix('/').and_then(|c| c.split_once(' ')) {
+            let name = commands::resolve(&self.commands, name);
+            let typed = typed.trim_start().to_lowercase();
+            let hits: Vec<_> = commands::choices(name, &self.cfg)
+                .into_iter()
+                .filter(|(v, _)| v.to_lowercase().starts_with(&typed))
+                .map(|(v, about)| (format!("/{name} {v}"), about))
+                .collect();
+            if !hits.is_empty() {
+                return hits;
+            }
+        }
         let (_, word) = self.input.current_word();
         if let Some(q) = word.strip_prefix('@') {
             let q = q.to_lowercase();
@@ -756,12 +769,36 @@ impl App {
         let s = self.suggestions();
         let Some((value, _)) = s.get(self.suggest_sel.min(s.len().saturating_sub(1))) else { return false };
         let value = value.clone();
+        if self.offer_choices(&value) {
+            return true;
+        }
         if value.starts_with('/') {
             self.input.set(&format!("{value} "));
         } else {
             self.input.replace_current_word(&format!("{value} "));
         }
         self.suggest_sel = 0;
+        true
+    }
+
+    /// Shows what `/name` can take, with the current one selected. Returns
+    /// whether there is anything to choose.
+    fn offer_choices(&mut self, command: &str) -> bool {
+        let Some(name) = command.strip_prefix('/') else { return false };
+        let all = commands::choices(name, &self.cfg);
+        if all.is_empty() {
+            return false;
+        }
+        let now = match name {
+            "effort" => self.status.effort.as_str(),
+            "mode" => match self.status.mode {
+                PermissionMode::AcceptEdits => "auto",
+                m => m.as_str(),
+            },
+            _ => i18n::language(),
+        };
+        self.suggest_sel = all.iter().position(|(v, _)| v == now).unwrap_or(0);
+        self.input.set(&format!("{command} "));
         true
     }
 
@@ -921,12 +958,14 @@ impl App {
             KeyCode::Enter if self.input.continue_line() => {}
             KeyCode::Enter => {
                 let text = self.input.text();
-                if !suggestions.is_empty() && !text.starts_with('/') {
+                let chosen = suggestions.get(self.suggest_sel.min(suggestions.len().saturating_sub(1))).map(|s| s.0.clone());
+                if chosen.is_some() && !text.starts_with('/') {
                     self.accept_suggestion();
-                } else if !suggestions.is_empty() && text.starts_with('/') && !text.contains(' ') {
-                    let (v, _) = suggestions[self.suggest_sel.min(suggestions.len() - 1)].clone();
-                    self.input.set(&v);
-                    self.submit().await;
+                } else if let Some(v) = chosen.filter(|v| v.starts_with('/')) {
+                    if !self.offer_choices(&v) {
+                        self.input.set(&v);
+                        self.submit().await;
+                    }
                 } else {
                     self.submit().await;
                 }
@@ -1278,13 +1317,6 @@ impl App {
                         }
                         Overlay::Picker(p)
                     }
-                    KeyCode::Char('d') if ctrl && p.kind == PickKind::Model => {
-                        if let Some(it) = p.selected().cloned() {
-                            self.apply_model(&it.group, &it.key, true);
-                            return;
-                        }
-                        Overlay::Picker(p)
-                    }
                     KeyCode::Char('d') if ctrl && p.kind == PickKind::Resume => {
                         if let Some(it) = p.selected().cloned() {
                             if p.armed.as_deref() == Some(it.key.as_str()) {
@@ -1357,7 +1389,7 @@ impl App {
 
     async fn pick(&mut self, kind: PickKind, it: PickItem) {
         match kind {
-            PickKind::Model => self.apply_model(&it.group, &it.key, false),
+            PickKind::Model => self.apply_model(&it.group, &it.key, true),
             PickKind::Team => {}
             PickKind::Resume => self.resume(&it.key).await,
             PickKind::History => self.input.set(&it.key),
@@ -1474,7 +1506,7 @@ impl App {
         if waited {
             self.open_models(PickKind::Model);
             if let Overlay::Picker(p) = &mut self.overlay {
-                p.hint = "type free for models that cost nothing · enter apply · ctrl+d set as default · esc close".into();
+                p.hint = "type free for models that cost nothing · enter apply · esc close".into();
             }
         }
     }
@@ -1719,7 +1751,7 @@ impl App {
     fn open_models(&mut self, kind: PickKind) {
         let (title, hint) = match kind {
             PickKind::Team => (t("Who works along"), "↑↓ select · enter add or remove · type to search · esc close"),
-            _ => (t("Select model"), "↑↓ select · ←→ effort · enter apply · ctrl+d set as default · esc close"),
+            _ => (t("Select model"), "↑↓ select · ←→ effort · enter apply · esc close"),
         };
         let mut picker = Picker::new(kind, title, Vec::new(), hint);
         let providers: Vec<(String, ProviderEntry)> = self
@@ -1776,7 +1808,9 @@ impl App {
         }
     }
 
-    fn apply_model(&mut self, group: &str, model: &str, make_default: bool) {
+    /// Switches to a model. One that the user picked is also the one to start
+    /// with next time: its prices and limits belong to it.
+    fn apply_model(&mut self, group: &str, model: &str, remember: bool) {
         let provider_id = group.split('\u{0}').next().unwrap_or(group).to_string();
         let provider = match make_provider(&self.cfg, &provider_id) {
             Ok(p) => p,
@@ -1806,16 +1840,54 @@ impl App {
         if let Some(id) = &self.session_id {
             let _ = self.store.set_model(id, &provider_id, model);
         }
-        if make_default {
+        if remember {
             let effort = self.cfg.effort.clone();
             self.save_setting(|c| {
                 c.provider = provider_id.clone();
                 c.model = model.to_string();
                 c.effort = effort.clone();
             });
-            self.notice(format!("Default model: {model}"));
-        } else {
-            self.notice(format!("Model: {model}"));
+        }
+        self.notice(format!("Model: {model}"));
+    }
+
+    /// The model that `/model name` means, with its provider: one that is known
+    /// by this name or by its first letters, or what looks like a full name.
+    fn meant_model(&self, typed: &str) -> Option<(String, String)> {
+        if typed.is_empty() {
+            return None;
+        }
+        let here = &self.status.provider;
+        let mut known: Vec<(String, String)> = Vec::new();
+        for (id, e) in &self.cfg.providers {
+            known.extend(e.models.iter().map(|m| (id.clone(), m.clone())));
+            if e.kind == ProviderKind::Anthropic && (id == here || Secrets::get(id, Some(e)).is_some()) {
+                known.extend(anthropic_models(id).into_iter().map(|m| (id.clone(), m.id)));
+            }
+        }
+        known.sort_by_key(|(p, _)| p != here);
+        let low = typed.to_lowercase();
+        if let Some(k) = known.iter().find(|(_, m)| m.to_lowercase() == low) {
+            return Some(k.clone());
+        }
+        if typed.contains(|c: char| c.is_ascii_digit() || matches!(c, '/' | ':')) {
+            return Some((here.clone(), typed.to_string()));
+        }
+        let starts = |m: &str| m.to_lowercase().starts_with(&low) || m.rsplit('/').next().unwrap_or(m).to_lowercase().starts_with(&low);
+        known.into_iter().find(|(_, m)| starts(m))
+    }
+
+    /// Sets the effort, also for the next start.
+    fn choose_effort(&mut self, level: &str) {
+        if let Err(e) = self.apply_setting(settings::Id::Effort, level) {
+            return self.error(e.to_string());
+        }
+        self.notice(format!("Effort: {level}"));
+        if level == ULTRACODE {
+            self.notice(tr(
+                "Thinks as long as it takes and shares big tasks between sub-agents. That uses more tokens.",
+                "Думает сколько нужно и делит большие задачи между субагентами. Токенов уходит больше.",
+            ));
         }
     }
 
@@ -1870,11 +1942,10 @@ impl App {
             a.total_cost = meta.cost_usd;
             a.spent.clear();
         }
-        if !meta.model.is_empty() && meta.provider != "none" && !meta.provider.is_empty() {
-            let group = meta.provider.clone();
-            if make_provider(&self.cfg, &group).is_ok() {
-                self.apply_model(&group, &meta.model, false);
-            }
+        // Every chat goes on with the model that is set now. The one the session
+        // had only helps out when the current one cannot be used.
+        if !meta.model.is_empty() && make_provider(&self.cfg, &self.status.provider).is_err() && make_provider(&self.cfg, &meta.provider).is_ok() {
+            self.apply_model(&meta.provider, &meta.model, false);
         }
         self.drop_side();
         self.session_id = Some(id.to_string());
@@ -2219,7 +2290,8 @@ impl App {
             let (name, args) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
             // Something like /usr/bin is a path.
             if !name.is_empty() && !name.contains(['/', '\\']) {
-                self.typed_command(name, args.trim()).await;
+                let name = commands::resolve(&self.commands, name).to_string();
+                self.typed_command(&name, args.trim()).await;
                 return;
             }
         }
@@ -2259,6 +2331,9 @@ impl App {
     /// in front other models work along.
     pub fn start_turn(&mut self, raw: String) {
         self.pet.calm();
+        if let Some(id) = &self.session_id {
+            let _ = self.store.set_model(id, &self.status.provider, &self.status.model);
+        }
         let mut mates = Vec::new();
         if commands::team_task(&raw).is_some() {
             let (team, problems) = make_team(&self.cfg);
@@ -2604,25 +2679,38 @@ impl App {
                 }
             }
             "model" | "models" => {
-                if args.is_empty() {
-                    self.open_models(PickKind::Model);
-                } else {
-                    let p = self.status.provider.clone();
-                    self.apply_model(&p, args, false);
+                match self.meant_model(args) {
+                    Some((p, m)) => self.apply_model(&p, &m, true),
+                    None => {
+                        self.open_models(PickKind::Model);
+                        if let Overlay::Picker(p) = &mut self.overlay
+                            && !args.is_empty()
+                        {
+                            p.filter = args.to_string();
+                            p.sel = 0;
+                        }
+                    }
                 }
             }
             "effort" => {
-                let level = if EFFORTS.contains(&args) {
-                    args.to_string()
-                } else {
-                    let i = EFFORTS.iter().position(|l| *l == self.status.effort).unwrap_or(2);
-                    EFFORTS[(i + 1) % 5].to_string()
+                let Some(level) = commands::pick(EFFORTS.iter().copied(), args) else {
+                    return self.warn(format!("{}: {}", tr("Choose one of", "Выберите одно из"), EFFORTS.join(", ")));
                 };
-                self.set_effort(&level);
-                self.notice(format!("Effort: {level}"));
+                self.choose_effort(level);
+            }
+            "ultracode" => {
+                self.choose_effort(ULTRACODE);
+                if !args.is_empty() {
+                    self.turn_or_queue(raw_args.to_string());
+                }
             }
             "mode" => {
-                let m = if args.is_empty() { self.status.mode.next() } else { PermissionMode::parse(args) };
+                let modes = ["ask", "auto", "plan", "bypass", "accept_edits", "yolo"];
+                let m = match commands::pick(modes.into_iter(), args) {
+                    Some(m) => PermissionMode::parse(m),
+                    None if args.is_empty() => self.status.mode.next(),
+                    None => return self.warn(format!("{}: {}", tr("Choose one of", "Выберите одно из"), modes[..4].join(", "))),
+                };
                 self.set_mode(m);
                 self.notice(format!("Mode: {}", m.label()));
             }
@@ -2794,6 +2882,7 @@ impl App {
                     let names: Vec<_> = self.cfg.profiles.keys().cloned().collect();
                     return self.notice(if names.is_empty() { "No profiles in config.toml.".into() } else { format!("Profiles: {}", names.join(", ")) });
                 }
+                let args = &*commands::pick(self.cfg.profiles.keys().map(String::as_str), args).unwrap_or(args).to_string();
                 match self.cfg.apply_profile(args) {
                     Ok(()) => {
                         let (p, m, e) = (self.cfg.provider.clone(), self.cfg.model.clone(), self.cfg.effort.clone());
@@ -2810,7 +2899,7 @@ impl App {
                 }
             }
             "lang" | "language" => {
-                let next = if args.is_empty() { settings::Id::Language.step(&self.cfg, 1) } else { i18n::known(args) };
+                let next = if args.is_empty() { settings::Id::Language.step(&self.cfg, 1) } else { i18n::LANGUAGES.iter().copied().find(|l| args.to_lowercase().starts_with(l)) };
                 let Some(l) = next else { return self.warn(format!("Usage: /lang {}", i18n::LANGUAGES.join(" | "))) };
                 let _ = self.apply_setting(settings::Id::Language, l);
                 self.notice(format!("{}: {l}", tr("Language", "Язык")));
@@ -3139,6 +3228,67 @@ mod tests {
         assert_eq!(saved.theme, "mono_light");
         assert_eq!(saved.budget_usd, Some(5.0));
         assert_eq!(saved.model, "saved-model");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn two_letters_choose_what_was_meant() {
+        let mut app = test_app();
+        let words = async |app: &mut App, text: &str| {
+            for c in text.chars() {
+                press(app, KeyCode::Char(c), KeyModifiers::NONE).await;
+            }
+            press(app, KeyCode::Enter, KeyModifiers::NONE).await;
+        };
+        for (typed, want) in [("/effort me", "medium"), ("/effort ma", "max"), ("/ef hi", "high"), ("/effort ul", "ultracode"), ("/effort xh", "xhigh")] {
+            words(&mut app, typed).await;
+            assert_eq!(app.status.effort, want, "{typed}");
+            assert!(app.input.is_empty());
+        }
+        // What nobody knows changes nothing.
+        words(&mut app, "/effort zz").await;
+        assert_eq!(app.status.effort, "xhigh");
+        // The command alone shows the list, with the current one selected.
+        words(&mut app, "/effort").await;
+        assert_eq!((app.input.text().as_str(), app.suggestions().len(), app.suggest_sel), ("/effort ", 6, 3));
+        press(&mut app, KeyCode::Up, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert_eq!(app.status.effort, "high");
+        words(&mut app, "/mode pl").await;
+        assert_eq!(app.status.mode, PermissionMode::Plan);
+
+        app.cfg.providers.get_mut("lmstudio").unwrap().models = vec!["qwen/qwen4-35b".into()];
+        words(&mut app, "/model qw").await;
+        assert_eq!((app.status.provider.as_str(), app.status.model.as_str()), ("lmstudio", "qwen/qwen4-35b"));
+        assert_eq!(app.meant_model("new-7b"), Some(("lmstudio".into(), "new-7b".into())));
+        assert_eq!(app.meant_model("zz"), None);
+    }
+
+    #[tokio::test]
+    async fn a_picked_model_and_its_price_are_there_at_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("nyxar-picked-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "provider = \"ollama\"\nmodel = \"first\"\n").unwrap();
+        let mut app = test_app();
+        app.config_path = Some(path.clone());
+        let item = PickItem { key: "maker/second".into(), label: String::new(), detail: String::new(), group: "lmstudio\0LM Studio".into() };
+        app.pick(PickKind::Model, item).await;
+        app.apply_setting(settings::Id::PriceIn, "0.048").unwrap();
+        app.apply_setting(settings::Id::PriceOut, "0.288").unwrap();
+
+        let next = Config::load_from(&path).unwrap();
+        assert_eq!((next.provider.as_str(), next.model.as_str()), ("lmstudio", "maker/second"));
+        assert_eq!((settings::Id::PriceIn.get(&next), settings::Id::PriceOut.get(&next)), ("0.048".into(), "0.288".into()));
+
+        // New chats and old ones go on with it.
+        let old = app.store.create_session("", "", "ollama", "first").unwrap();
+        app.command("new", "").await;
+        assert_eq!(app.status.model, "maker/second");
+        app.resume(&old).await;
+        assert_eq!((app.status.provider.as_str(), app.status.model.as_str()), ("lmstudio", "maker/second"));
+        assert_eq!(app.agent.lock().await.model, "maker/second");
+        assert_eq!(Config::load_from(&path).unwrap().model, "maker/second");
         std::fs::remove_dir_all(&dir).ok();
     }
 

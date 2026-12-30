@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
+use nyxar_config::Config;
+
 use crate::i18n::tr;
+use crate::settings::EFFORTS;
 
 pub struct Command {
     pub name: String,
@@ -21,7 +24,8 @@ pub const BUILTIN: &[(&str, &str, &str)] = &[
     ("login", "Sign in or connect a provider with a key", "Войти в аккаунт или подключить провайдера ключом"),
     ("logout", "Remove the active provider's key", "Удалить ключ активного провайдера"),
     ("model", "Switch model and effort", "Сменить модель и размышление"),
-    ("effort", "Set reasoning effort: low, medium, high, xhigh, max", "Размышление: low, medium, high, xhigh, max"),
+    ("effort", "Reasoning effort, from low to ultracode", "Размышление: от low до ultracode"),
+    ("ultracode", "Think as long as it takes and share the work with sub-agents", "Думать сколько нужно и делить работу с субагентами"),
     ("mode", "Permission mode: ask, auto, plan, bypass", "Режим прав: ask, auto, plan, bypass"),
     ("plan", "Toggle plan mode (read only)", "Режим плана (только чтение)"),
     ("resume", "Open a past session", "Открыть прошлую сессию"),
@@ -97,6 +101,56 @@ pub fn matching<'a>(cmds: &'a [Command], typed: &str) -> Vec<&'a Command> {
     v
 }
 
+/// The command that a name stands for: itself, or the only one that starts so.
+pub fn resolve<'a>(cmds: &'a [Command], name: &'a str) -> &'a str {
+    let low = name.to_lowercase();
+    let mut hits = cmds.iter().filter(|c| c.name.starts_with(&low));
+    match (hits.next(), hits.next()) {
+        (Some(c), None) => &c.name,
+        _ => name,
+    }
+}
+
+/// What can stand after a command, with a word about each. Empty for commands
+/// that take something else, or nothing.
+pub fn choices(name: &str, cfg: &Config) -> Vec<(String, String)> {
+    let list: Vec<(&str, &str)> = match name {
+        "effort" => EFFORTS
+            .iter()
+            .map(|e| {
+                let about = match *e {
+                    "low" => tr("quick answers", "быстрые ответы"),
+                    "medium" => tr("everyday work", "обычная работа"),
+                    "high" => tr("thinks things through", "обдумывает как следует"),
+                    "xhigh" => tr("for hard tasks", "для сложных задач"),
+                    "max" => tr("as long as it takes", "сколько потребуется"),
+                    _ => tr("max, and sub-agents share the work", "max, и работу делят субагенты"),
+                };
+                (*e, about)
+            })
+            .collect(),
+        "mode" => vec![
+            ("ask", tr("asks before changes and commands", "спрашивает перед правками и командами")),
+            ("auto", tr("edits files without asking", "правит файлы без вопросов")),
+            ("plan", tr("only reads and makes a plan", "только читает и составляет план")),
+            ("bypass", tr("never asks", "ни о чём не спрашивает")),
+        ],
+        "lang" => vec![("en", "English"), ("ru", "Русский"), ("it", "Italiano")],
+        "profile" => cfg.profiles.keys().map(|p| (p.as_str(), "")).collect(),
+        _ => vec![],
+    };
+    list.into_iter().map(|(v, d)| (v.to_string(), d.to_string())).collect()
+}
+
+/// The entry that was meant: in full, or by its first letters.
+pub fn pick<'a>(list: impl Iterator<Item = &'a str> + Clone, typed: &str) -> Option<&'a str> {
+    let low = typed.trim().to_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    list.clone().find(|v| v.to_lowercase() == low).or_else(|| list.clone().find(|v| v.to_lowercase().starts_with(&low)))
+}
+
 /// The task in a prompt that calls the team, such as `/team fix the build`.
 pub fn team_task(prompt: &str) -> Option<&str> {
     let task = prompt.trim_start().strip_prefix("/team")?;
@@ -129,6 +183,18 @@ mod tests {
         let cmds = all(Path::new("."));
         assert_eq!(matching(&cmds, "/mod")[0].name, "model");
         assert!(matching(&cmds, "/rsm").iter().any(|c| c.name == "resume"));
+    }
+
+    #[test]
+    fn the_first_letters_are_enough() {
+        for (typed, want) in [("lo", "low"), ("me", "medium"), ("Hi", "high"), ("xh", "xhigh"), ("ma", "max"), ("ul", "ultracode"), ("max", "max")] {
+            assert_eq!(pick(EFFORTS.iter().copied(), typed), Some(want));
+        }
+        assert_eq!((pick(EFFORTS.iter().copied(), "zz"), pick(EFFORTS.iter().copied(), " ")), (None, None));
+        let cmds = all(Path::new("."));
+        assert_eq!((resolve(&cmds, "ef"), resolve(&cmds, "effort")), ("effort", "effort"));
+        // Two commands start like this, and /undo is another name of /rewind.
+        assert_eq!((resolve(&cmds, "mod"), resolve(&cmds, "undo")), ("mod", "undo"));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use nyxar_core::{PermissionMode, for_model, own_price, price_per_mtok};
 
 use crate::i18n::{self, tr};
 
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub const EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", nyxar_core::ULTRACODE];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Id {
@@ -193,8 +193,11 @@ impl Id {
                 "Asks GitHub about a new version now and then. Nothing is installed until you enter /update.",
                 "Иногда спрашивает GitHub о новой версии. Ничего не ставится, пока вы не введёте /update.",
             ),
-            Self::Model => tr("Pick a model. ctrl+d in the list makes it the default.", "Выбор модели. ctrl+d в списке делает её моделью по умолчанию."),
-            Self::Effort => tr("How long the model thinks before it answers.", "Сколько модель думает перед ответом."),
+            Self::Model => tr("Pick a model. nyxar also starts with it next time.", "Выбор модели. С ней nyxar запустится и в следующий раз."),
+            Self::Effort => tr(
+                "How long the model thinks before it answers. ultracode: as long as it takes, and sub-agents share the work.",
+                "Сколько модель думает перед ответом. ultracode: сколько нужно, а работу делят субагенты.",
+            ),
             Self::SmallModel => tr(
                 "A cheap model that names sessions. Empty: the main model.",
                 "Дешёвая модель, которая называет сессии. Пусто: основная модель.",

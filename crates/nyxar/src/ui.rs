@@ -946,7 +946,7 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
     ]));
     if p.kind == PickKind::Model {
         let mut e = vec![Span::styled(format!("{}  ", t("Effort")), th.dim())];
-        for l in ["low", "medium", "high", "xhigh", "max"] {
+        for l in settings::EFFORTS {
             if l == app.status.effort {
                 e.push(Span::styled(format!(" {l} "), th.selected()));
             } else {
@@ -1178,7 +1178,11 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
     let text_h = (foot_h as usize).saturating_sub(2);
     foot.truncate(text_h);
     foot.resize(text_h, Line::raw(""));
-    let path = app.config_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+    // A price or a limit belongs to one model, so that one is named.
+    let path = match selected {
+        Some(id) if id.is_per_model() => format!("{}: {}", settings::Id::Model.label(), app.cfg.model),
+        _ => app.config_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+    };
     foot.push(Line::from(Span::styled(format!(" {}", ellipsize(&path, iw.saturating_sub(2))), th.faint())));
     let keys = match (&m.edit, selected.map(|id| id.kind())) {
         (Some(_), _) => tr("enter save · esc cancel", "enter сохранить · esc отменить"),

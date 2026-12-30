@@ -70,7 +70,7 @@ struct Cli {
     /// ask, auto, plan or bypass.
     #[arg(long = "permission-mode")]
     permission_mode: Option<String>,
-    /// Reasoning effort: low, medium, high, xhigh, max.
+    /// Reasoning effort: low, medium, high, xhigh, max, ultracode.
     #[arg(long)]
     effort: Option<String>,
     /// Stop when this session has cost this many US dollars.

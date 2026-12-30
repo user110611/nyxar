@@ -25,8 +25,13 @@ pub const TEAM_TOOL: &str = "team";
 /// The name of the tool that starts sub-agents: the same model, several times.
 pub const AGENTS_TOOL: &str = "agents";
 
-/// So many sub-agents work at once.
+/// The effort above all others: the most thinking, and sub-agents that share
+/// the work without being asked for.
+pub const ULTRACODE: &str = "ultracode";
+
+/// So many sub-agents work at once, and so many with ultracode.
 const MAX_AGENTS: usize = 6;
+const MAX_AGENTS_ULTRA: usize = 12;
 
 const MAX_REPORT_CHARS: usize = 20_000;
 
@@ -135,16 +140,16 @@ struct SubTask {
     edits: bool,
 }
 
-pub(crate) fn agents_tool() -> ToolSpec {
+pub(crate) fn agents_tool(most: usize) -> ToolSpec {
     ToolSpec {
         name: AGENTS_TOOL.into(),
         description: format!(
-            "Start sub-agents that do parts of the work for you. All tasks of one call run at the same time, at most {MAX_AGENTS}; you get every report when the last one is done. \
+            "Start sub-agents that do parts of the work for you. All tasks of one call run at the same time, at most {most}; you get every report when the last one is done. \
 Use it to search widely without filling your own context, and for parts that do not depend on each other. Do small things yourself. \
 A sub-agent sees nothing of your conversation and is gone after its report."
         ),
         input_schema: json!({"type": "object", "properties": {
-            "tasks": {"type": "array", "maxItems": MAX_AGENTS, "items": {"type": "object", "properties": {
+            "tasks": {"type": "array", "maxItems": most, "items": {"type": "object", "properties": {
                 "name": {"type": "string", "description": "One or two words for the user to tell them apart, such as tests"},
                 "description": {"type": "string", "description": "Three to five words"},
                 "prompt": {"type": "string", "description": "Everything the sub-agent needs to know: the goal, the files that are its own, constraints, what to report"},
@@ -166,6 +171,18 @@ fn sub_prompt(name: &str, edits: bool) -> String {
         "\n\n# Your part\nYou are the sub-agent \"{name}\". The agent that talks to the user started you and wrote the message you get. \
 The user does not read your replies and cannot answer you: put open questions into your report.
 - Do your part and nothing beyond it.\n{part}"
+    )
+}
+
+fn ultra_prompt() -> String {
+    format!(
+        "\n\n# Ultracode\nThe user turned ultracode on: a thorough result matters more than time and tokens.
+- Take the task apart first. Hand out with agents whatever can be done independently, up to {MAX_AGENTS_ULTRA} at once and in as many rounds as it takes: \
+first to explore from several sides, then to build, then to check.
+- Give every sub-agent that edits files of its own, and tell it all it needs to know.
+- Before you finish, let new sub-agents that did not write the code look for mistakes in it. Check yourself what they report, fix what is real, and repeat until nothing real turns up.
+- Run the build and the tests, and say what could not be checked.
+- A small question or change still needs no sub-agents."
     )
 }
 
@@ -267,7 +284,16 @@ impl Agent {
 
     /// What the system prompt says about working with others.
     pub(crate) fn team_prompt(&self) -> String {
-        if self.team.is_empty() { self.role.clone() } else { lead_prompt(&self.mate_names()) }
+        let mut p = if self.team.is_empty() { self.role.clone() } else { lead_prompt(&self.mate_names()) };
+        if self.effort == ULTRACODE && self.name.is_none() {
+            p.push_str(&ultra_prompt());
+        }
+        p
+    }
+
+    /// How many sub-agents may work at once.
+    pub(crate) fn most_agents(&self) -> usize {
+        if self.effort == ULTRACODE { MAX_AGENTS_ULTRA } else { MAX_AGENTS }
     }
 
     pub(crate) fn team_spec(&self) -> Option<ToolSpec> {
@@ -329,8 +355,9 @@ impl Agent {
         if tasks.is_empty() {
             bail!("tasks is empty");
         }
-        if tasks.len() > MAX_AGENTS {
-            bail!("At most {MAX_AGENTS} sub-agents work at once. Send the rest in the next call.");
+        let most = self.most_agents();
+        if tasks.len() > most {
+            bail!("At most {most} sub-agents work at once. Send the rest in the next call.");
         }
         let (mut agents, mut parts): (Vec<Agent>, Vec<Part>) = (Vec::new(), Vec::new());
         for (i, t) in tasks.into_iter().enumerate() {
@@ -751,6 +778,26 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         a.rewind(0, &tx).unwrap();
         assert_eq!(dir.read("make.txt"), None);
+    }
+
+    #[tokio::test]
+    async fn ultracode_thinks_most_and_shares_the_work() {
+        let dir = Folder::new("ultra");
+        let boss = Arc::new(Boss(Mutex::default(), tokio::sync::Barrier::new(2)));
+        let mut a = Agent::new(boss.clone(), "test", "claude-opus-5-5", dir.0.clone());
+        a.mode.set(PermissionMode::AcceptEdits);
+        a.effort = ULTRACODE.into();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        tokio::time::timeout(Duration::from_secs(20), a.run(user_text("go"), tx)).await.expect("they hang");
+        for r in boss.0.lock().unwrap().iter() {
+            // No provider knows the word.
+            assert_eq!(r.effort, "max");
+            let lead = !r.system.contains("You are the sub-agent");
+            assert_eq!(r.system.contains("# Ultracode"), lead);
+            let agents = r.tools.iter().find(|t| t.name == AGENTS_TOOL);
+            assert_eq!(agents.map(|t| t.input_schema["properties"]["tasks"]["maxItems"].clone()), lead.then(|| json!(MAX_AGENTS_ULTRA)));
+        }
+        assert_eq!(boss.0.lock().unwrap().len(), 6);
     }
 
     #[test]

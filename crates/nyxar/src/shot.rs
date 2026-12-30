@@ -430,8 +430,8 @@ async fn shots() -> Vec<(&'static str, String)> {
         i18n::t("Select model"),
         items,
         tr(
-            "↑↓ select · ←→ effort · enter apply · ctrl+d set as default · esc close",
-            "↑↓ выбор · ←→ размышление · enter применить · ctrl+d по умолчанию · esc закрыть",
+            "↑↓ select · ←→ effort · enter apply · esc close",
+            "↑↓ выбор · ←→ размышление · enter применить · esc закрыть",
         ),
     ));
     out.push(("models", render(&mut app, 104, 30)));
