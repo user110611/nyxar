@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 const KEYRING_SERVICE: &str = "nyxar";
 /// How many characters go into one entry. Windows takes 2560 bytes, two for
 /// each; elsewhere more than one entry could mean more than one question.
-const PART: usize = if cfg!(windows) { 1200 } else { usize::MAX };
+const PART: usize = if cfg!(windows) { 1200 } else { i32::MAX as usize };
 /// Starts an entry that only says where the parts are.
 const PARTS: &str = "nyxar-parts:";
 
@@ -318,8 +318,11 @@ pub enum KeySource {
 pub struct Secrets;
 
 impl Secrets {
-    fn entry(provider: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(KEYRING_SERVICE, provider).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+    fn entry(provider: &str) -> Result<keyring_core::Entry> {
+        // Opens the keychain of the system on first use. Without one, such as
+        // on a server, `new` says so, unless a test has set its own.
+        let _ = keyring::Entry::store_status();
+        keyring_core::Entry::new(KEYRING_SERVICE, provider).map_err(|e| anyhow::anyhow!("keychain: {e}"))
     }
 
     fn write(name: &str, text: &str) -> Result<()> {
