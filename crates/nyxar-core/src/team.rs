@@ -458,13 +458,13 @@ impl Agent {
                 }
             }
             AgentEvent::Waiting { .. } => s.paused = true,
-            AgentEvent::Usage { turn, cost_usd, .. } => {
+            AgentEvent::Usage { model, turn, cost_usd, .. } => {
                 s.tokens += turn.context_tokens();
                 s.cost += cost_usd;
                 self.total_usage.add(&turn);
                 self.total_cost += cost_usd;
                 // The context shown stays that of the lead.
-                let _ = tx.send(AgentEvent::Usage { turn, cost_usd, total_cost_usd: self.total_cost, context_tokens: self.context_tokens });
+                let _ = tx.send(AgentEvent::Usage { model, turn, cost_usd, total_cost_usd: self.total_cost, context_tokens: self.context_tokens });
             }
             AgentEvent::Permission(p) => {
                 let _ = tx.send(AgentEvent::Permission(p));

@@ -164,14 +164,17 @@ Any shortcut below with `ctrl`, `alt` or `f1`–`f12`, except `ctrl+v`, `ctrl+c`
 | drag with the mouse | select text and copy it |
 | double, triple click | copy a word, a paragraph |
 | `f1`, `f2` | help and settings |
+| `f3` | count the price of the chat again |
 
 Selected text lands in the clipboard as soon as you release the button: no indents, borders or line numbers, and lines wrapped to fit the window are joined back together. Drag to the top edge of the chat or below the bottom one and it scrolls. `ctrl+c` copies the selection again, `esc` clears it. Hold `shift` to select anything with the terminal itself; to hand the mouse over to the terminal for good, use "Mouse" in `f2`.
 
 ## Commands
 
-`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
 
 The first letters are enough to choose: `/effort hi`, `/mode pl`, `/model qw`. On their own, `/effort`, `/mode`, `/lang` and `/profile` show a list. The chosen model stays in every chat and after a restart.
+
+`f3` or `/recount` counts the price of the chat again with the prices set in `f2`. Chats from before 0.9.2 have no record of how much input came from the cache: nyxar takes the share from your newer chats with the same model, and `/recount 90` sets it by hand, in percent. `/recount back` returns the cost as it was recorded.
 
 The answer to a command and the output of `!command` appear in a box above the prompt and stay in sight while nyxar writes. `esc` or the next command closes it; scroll long output with the wheel or `pgup`, `pgdn`.
 

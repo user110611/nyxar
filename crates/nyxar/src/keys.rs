@@ -130,9 +130,11 @@ impl fmt::Display for Chord {
 
 /// The shortcut held to speak.
 pub const VOICE: usize = 0;
+/// The shortcut that counts the price again.
+const RECOUNT: usize = 12;
 
 /// Shortcuts that can be moved: the name in the config and the usual key.
-pub const SHORTCUTS: [(&str, &str); 12] = [
+pub const SHORTCUTS: [(&str, &str); 13] = [
     ("voice", "f4"),
     ("image", "alt+v"),
     ("screenshot", "alt+s"),
@@ -145,6 +147,7 @@ pub const SHORTCUTS: [(&str, &str); 12] = [
     ("tasks", "ctrl+t"),
     ("help", "f1"),
     ("settings", "f2"),
+    ("recount", "f3"),
 ];
 
 /// What a shortcut does, for the menu.
@@ -161,6 +164,7 @@ pub fn about(i: usize) -> &'static str {
         "expand" => tr("Expand details", "Развернуть подробности"),
         "tasks" => tr("Task list", "Список задач"),
         "help" => tr("Help", "Справка"),
+        "recount" => tr("Count the price again", "Пересчитать цену"),
         _ => tr("Settings", "Настройки"),
     }
 }
@@ -192,10 +196,17 @@ impl Keys {
                 keys.0[i] = c;
             }
         }
-        for i in 0..keys.0.len() {
-            if keys.0.iter().enumerate().any(|(j, c)| j != i && *c == keys.0[i]) && keys.0[i] != usual(i) {
+        let taken = |keys: &Self, i: usize, c: Chord| keys.0.iter().enumerate().any(|(j, own)| j != i && j != RECOUNT && *own == c);
+        for i in 0..RECOUNT {
+            if taken(&keys, i, keys.0[i]) && keys.0[i] != usual(i) {
                 keys.0[i] = usual(i);
             }
+        }
+        // f3 was free for the other shortcuts before it got this one, so it
+        // gives way to them.
+        if taken(&keys, RECOUNT, keys.0[RECOUNT]) {
+            let spare = [3].into_iter().chain(5..=24).map(|n| Chord { code: KeyCode::F(n), mods: KeyModifiers::NONE });
+            keys.0[RECOUNT] = spare.into_iter().find(|c| !taken(&keys, RECOUNT, *c)).expect("more keys than shortcuts");
         }
         *TALK.write().unwrap_or_else(|e| e.into_inner()) = Some(keys.0[VOICE]);
         keys
@@ -285,6 +296,13 @@ mod tests {
         assert_eq!(k.shown("alt+c, ctrl+z / ctrl+y, f1"), "alt+x, ctrl+y / ctrl+z, f1");
         assert!(k.refusal(VOICE, &press("f2")).is_some() && k.refusal(VOICE, &press("x")).is_some());
         assert!(k.refusal(VOICE, &press("ctrl+space")).is_none() && k.refusal(VOICE, &press("f4")).is_none());
-        Keys::new(&BTreeMap::new());
+        // Who had moved one to f3 keeps it, and the price gets the next free key.
+        let k = Keys::new(&chosen(&[("voice", "f3"), ("copy", "f5")]));
+        assert_eq!((k.name(VOICE), k.name(RECOUNT), k.shown("f3")), ("f3".into(), "f6".into(), "f6".into()));
+        assert_eq!((k.usual_for(press("f3")), k.usual_for(press("f6"))), (Some(press("f4")), Some(press("f3"))));
+        let k = Keys::new(&chosen(&[("screenshot", "f3"), ("recount", "f4")]));
+        assert_eq!((k.name(VOICE), k.name(2), k.name(RECOUNT)), ("f4".into(), "f3".into(), "f5".into()));
+        assert_eq!(Keys::new(&chosen(&[("recount", "f2")])).name(RECOUNT), "f3");
+        assert_eq!((SHORTCUTS[RECOUNT].0, Keys::new(&BTreeMap::new()).name(RECOUNT)), ("recount", "f3".into()));
     }
 }

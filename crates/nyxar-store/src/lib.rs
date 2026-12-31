@@ -24,6 +24,39 @@ pub struct SessionMeta {
     pub message_count: u64,
 }
 
+/// Tokens that one model used in a session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Used {
+    /// Input without what was read from or written to the cache.
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+}
+
+impl Used {
+    pub fn all_input(&self) -> u64 {
+        self.input + self.cache_read + self.cache_write
+    }
+}
+
+/// What a session used before each request was noted in `session_usage`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Older {
+    /// The last model of that time. There may have been others.
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    /// The cost as it was added up then.
+    pub recorded: f64,
+    /// What these tokens add to the cost of the session now.
+    pub cost: f64,
+    /// The share from the cache that the user has named, from 0 to 1.
+    pub cached: Option<f64>,
+    /// The user wants the recorded cost.
+    pub keep: bool,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -49,6 +82,26 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (session_id, seq)
 );
 CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC);
+CREATE TABLE IF NOT EXISTS session_usage (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    input INTEGER NOT NULL DEFAULT 0,
+    cache_read INTEGER NOT NULL DEFAULT 0,
+    cache_write INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, model)
+);
+CREATE TABLE IF NOT EXISTS older_usage (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    input INTEGER NOT NULL,
+    output INTEGER NOT NULL,
+    recorded REAL NOT NULL,
+    cost REAL NOT NULL,
+    cached REAL,
+    keep INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS input_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cwd TEXT NOT NULL,
@@ -69,7 +122,9 @@ impl Store {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn })
+        let store = Self { conn };
+        store.note_older()?;
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -141,12 +196,91 @@ impl Store {
         Ok(())
     }
 
-    pub fn add_usage(&self, session_id: &str, input: u64, output: u64, cost: f64) -> Result<()> {
-        self.conn.execute(
+    pub fn add_usage(&self, session_id: &str, model: &str, used: Used, cost: f64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE sessions SET input_tokens = input_tokens + ?2, output_tokens = output_tokens + ?3, cost_usd = cost_usd + ?4 WHERE id = ?1",
-            params![session_id, input as i64, output as i64, cost],
+            params![session_id, used.all_input() as i64, used.output as i64, cost],
+        )?;
+        tx.execute(
+            "INSERT INTO session_usage (session_id, model, input, cache_read, cache_write, output, cost) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT (session_id, model) DO UPDATE SET input = input + excluded.input, cache_read = cache_read + excluded.cache_read, \
+             cache_write = cache_write + excluded.cache_write, output = output + excluded.output, cost = cost + excluded.cost",
+            params![session_id, model, used.input as i64, used.cache_read as i64, used.cache_write as i64, used.output as i64, cost],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// What each model used in a session and what that cost, as far as it was
+    /// noted.
+    pub fn usage(&self, session_id: &str) -> Result<Vec<(String, Used, f64)>> {
+        let mut stmt =
+            self.conn.prepare("SELECT model, input, cache_read, cache_write, output, cost FROM session_usage WHERE session_id = ?1 ORDER BY model")?;
+        let rows = stmt.query_map(params![session_id], |r| {
+            let n = |i| r.get::<_, i64>(i).map(|n| n as u64);
+            Ok((r.get(0)?, Used { input: n(1)?, cache_read: n(2)?, cache_write: n(3)?, output: n(4)? }, r.get(5)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Sets aside what sessions used without a note for each model: before
+    /// version 0.9.2, or in an older nyxar that is still running.
+    pub fn note_older(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO older_usage (session_id, model, input, output, recorded, cost) \
+             SELECT s.id, s.model, s.input_tokens - COALESCE(SUM(u.input + u.cache_read + u.cache_write), 0) AS rest_in, \
+                 s.output_tokens - COALESCE(SUM(u.output), 0) AS rest_out, \
+                 s.cost_usd - COALESCE(SUM(u.cost), 0), s.cost_usd - COALESCE(SUM(u.cost), 0) \
+             FROM sessions s LEFT JOIN session_usage u ON u.session_id = s.id WHERE true GROUP BY s.id HAVING rest_in > 0 OR rest_out > 0 \
+             ON CONFLICT (session_id) DO UPDATE SET recorded = recorded + excluded.cost - cost, cost = excluded.cost, input = excluded.input, output = excluded.output \
+             WHERE excluded.input > input OR excluded.output > output",
+            [],
         )?;
         Ok(())
+    }
+
+    /// Leaves a session as versions before 0.9.2 stored it, for tests.
+    #[doc(hidden)]
+    pub fn forget_usage(&self, session_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM session_usage WHERE session_id = ?1", params![session_id])?;
+        Ok(())
+    }
+
+    /// Stores what a session costs after it was counted again: for each model,
+    /// and for what was used before that was noted.
+    pub fn set_costs<'a>(&self, session_id: &str, costs: impl IntoIterator<Item = (&'a str, f64)>, older: Option<&Older>) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (model, cost) in costs {
+            tx.execute("UPDATE session_usage SET cost = ?3 WHERE session_id = ?1 AND model = ?2", params![session_id, model, cost])?;
+        }
+        if let Some(o) = older {
+            tx.execute("UPDATE older_usage SET cost = ?2, cached = ?3, keep = ?4 WHERE session_id = ?1", params![session_id, o.cost, o.cached, o.keep])?;
+        }
+        tx.execute(
+            "UPDATE sessions SET cost_usd = (SELECT COALESCE(SUM(cost), 0) FROM session_usage WHERE session_id = ?1) \
+             + (SELECT COALESCE(SUM(cost), 0) FROM older_usage WHERE session_id = ?1) WHERE id = ?1",
+            params![session_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn older_usage(&self, session_id: &str) -> Result<Option<Older>> {
+        let row = |r: &rusqlite::Row<'_>| {
+            let n = |i| r.get::<_, i64>(i).map(|n| n as u64);
+            Ok(Older { model: r.get(0)?, input: n(1)?, output: n(2)?, recorded: r.get(3)?, cost: r.get(4)?, cached: r.get(5)?, keep: r.get(6)? })
+        };
+        let sql = "SELECT model, input, output, recorded, cost, cached, keep FROM older_usage WHERE session_id = ?1";
+        Ok(self.conn.query_row(sql, params![session_id], row).optional()?)
+    }
+
+    /// For each model the input tokens of all sessions: those from the cache,
+    /// and all of them.
+    pub fn cached_input(&self) -> Result<Vec<(String, u64, u64)>> {
+        let mut stmt = self.conn.prepare("SELECT model, SUM(cache_read), SUM(input + cache_read + cache_write) FROM session_usage GROUP BY model")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<()> {
@@ -284,5 +418,53 @@ mod tests {
         assert!(s.latest_in("/p").unwrap().is_some());
         s.delete_session(&id).unwrap();
         assert!(s.get(&id).unwrap().is_none());
+    }
+
+    #[test]
+    fn usage_is_kept_for_each_model() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s.create_session("/p", "", "x", "a").unwrap();
+        let used = Used { input: 100_000, cache_read: 300_000, cache_write: 0, output: 50 };
+        s.add_usage(&id, "a", used, 0.5).unwrap();
+        s.add_usage(&id, "a", used, 0.5).unwrap();
+        s.add_usage(&id, "b", Used { input: 1, output: 2, ..Default::default() }, 0.0).unwrap();
+        assert_eq!(s.cached_input().unwrap(), [("a".to_string(), 600_000, 800_000), ("b".to_string(), 0, 1)]);
+        let twice = Used { input: 200_000, cache_read: 600_000, cache_write: 0, output: 100 };
+        assert_eq!(s.usage(&id).unwrap(), [("a".to_string(), twice, 1.0), ("b".to_string(), Used { input: 1, output: 2, ..Default::default() }, 0.0)]);
+        let meta = s.get(&id).unwrap().unwrap();
+        assert_eq!((meta.input_tokens, meta.output_tokens, meta.cost_usd), (800_001, 102, 1.0));
+        s.note_older().unwrap();
+        assert_eq!(s.older_usage(&id).unwrap(), None);
+        s.set_costs(&id, [("a", 0.25), ("b", 0.5)], None).unwrap();
+        assert_eq!(s.get(&id).unwrap().unwrap().cost_usd, 0.75);
+        s.delete_session(&id).unwrap();
+        assert!(s.usage(&id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_an_older_version_used_is_set_aside() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s.create_session("/p", "", "x", "a").unwrap();
+        // An older version adds to the totals and nothing else.
+        let older = |input: u64, cost: f64| {
+            s.conn.execute("UPDATE sessions SET input_tokens = input_tokens + ?2, cost_usd = cost_usd + ?3 WHERE id = ?1", params![id, input as i64, cost]).unwrap();
+            s.note_older().unwrap();
+            s.older_usage(&id).unwrap().unwrap()
+        };
+        let first = Older { model: "a".into(), input: 100, output: 0, recorded: 4.0, cost: 4.0, cached: None, keep: false };
+        assert_eq!(older(100, 4.0), first);
+
+        s.set_model(&id, "x", "b").unwrap();
+        s.add_usage(&id, "b", Used { input: 10, ..Default::default() }, 0.5).unwrap();
+        assert_eq!(older(0, 0.0), first);
+        let again = Older { cost: 1.0, cached: Some(0.9), keep: true, ..first };
+        s.set_costs(&id, [("b", 0.25)], Some(&again)).unwrap();
+        assert_eq!(older(0, 0.0), again);
+        assert_eq!(s.get(&id).unwrap().unwrap().cost_usd, 1.25);
+
+        // It goes on in a window that was not updated yet.
+        assert_eq!(older(50, 2.0), Older { input: 150, recorded: 6.0, cost: 3.0, ..again });
+        s.delete_session(&id).unwrap();
+        assert!(s.usage(&id).unwrap().is_empty() && s.older_usage(&id).unwrap().is_none());
     }
 }

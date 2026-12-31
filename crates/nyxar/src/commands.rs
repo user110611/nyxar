@@ -40,6 +40,7 @@ pub const BUILTIN: &[(&str, &str, &str)] = &[
     ("agents", "Split a task between sub-agents that work at the same time", "Разделить задачу между субагентами, которые работают одновременно"),
     ("team", "Several models do one task together; without a task: pick them", "Несколько моделей делают одну задачу вместе; без задачи: выбрать их"),
     ("cost", "Tokens and cost of this session", "Токены и стоимость сессии"),
+    ("recount", "Count the price of this chat again; /recount 90: with 90% of the input from the cache", "Пересчитать цену чата; /recount 90: считать, что из кэша 90% входа"),
     ("usage", "Usage by day and model", "Расход по дням и моделям"),
     ("todos", "Show the task list", "Список задач"),
     ("diff", "Show uncommitted git changes", "Незакоммиченные изменения git"),

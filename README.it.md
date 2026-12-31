@@ -164,14 +164,17 @@ Ogni combinazione qui sotto con `ctrl`, `alt` o `f1`–`f12`, tranne `ctrl+v`, `
 | trascinare con il mouse | seleziona il testo e lo copia |
 | doppio, triplo clic | copia una parola, un paragrafo |
 | `f1`, `f2` | aiuto e impostazioni |
+| `f3` | ricalcola il prezzo della chat |
 
 Il testo selezionato finisce negli appunti appena rilasci il pulsante: senza rientri, bordi né numeri di riga, e le righe spezzate dalla larghezza della finestra tornano unite. Se trascini verso il bordo superiore della chat o sotto quello inferiore, la chat scorre. `ctrl+c` copia di nuovo la selezione, `esc` la toglie. Con `shift` premuto selezioni qualsiasi cosa con il terminale stesso; per lasciargli del tutto il mouse, usa «Mouse» in `f2`.
 
 ## Comandi
 
-`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
 
 Per scegliere bastano le prime lettere: `/effort hi`, `/mode pl`, `/model qw`. Da soli, `/effort`, `/mode`, `/lang` e `/profile` mostrano un elenco. Il modello scelto resta in tutte le chat e dopo il riavvio.
+
+`f3` o `/recount` ricalcola il prezzo della chat con i prezzi impostati in `f2`. Le chat precedenti alla 0.9.2 non dicono quanto ingresso veniva dalla cache: nyxar prende la quota dalle chat più recenti con lo stesso modello, e `/recount 90` la imposta a mano, in percentuale. `/recount back` ripristina il costo registrato.
 
 La risposta di un comando e l'output di `!comando` compaiono in un riquadro sopra il campo di testo e restano visibili mentre nyxar scrive. `esc` o il comando successivo lo chiude; un output lungo si scorre con la rotella o con `pgup`, `pgdn`.
 

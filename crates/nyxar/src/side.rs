@@ -270,10 +270,10 @@ impl App {
             return;
         }
         match e {
-            AgentEvent::Usage { turn, cost_usd, .. } => {
+            AgentEvent::Usage { model, turn, cost_usd, .. } => {
                 self.side.cost += cost_usd;
                 self.status.cost += cost_usd;
-                self.count_usage(&turn, cost_usd);
+                self.count_usage(&model, &turn, cost_usd);
             }
             AgentEvent::Done => {
                 self.swap_side();
@@ -465,6 +465,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_price_is_counted_again_while_the_side_chat_answers() {
+        let mut s = Stage::new();
+        s.app.count_usage("claude-opus-5-5", &Usage { input_tokens: 1_000_000, ..Default::default() }, 0.0);
+        s.say("/btw one").await;
+        assert!(s.app.side_is_busy() && s.app.side_has_keys() && !s.app.is_running());
+        s.key(KeyCode::F(3)).await;
+        assert_eq!((s.app.status.cost, s.app.side.cost), (4.0, 0.0));
+        let card = s.app.side.chat.card.as_ref().expect("a window in the side chat");
+        assert!(matches!(&card.entries[0], Entry::Success(t) if t.contains("$4.0000")));
+        // What the answer costs comes on top.
+        s.settle().await;
+        assert!(s.app.side.cost > 0.0 && s.app.status.cost == 4.0 + s.app.side.cost);
+    }
+
+    #[tokio::test]
     async fn answers_while_the_work_goes_on() {
         let mut s = Stage::new();
         s.app.on_agent(AgentEvent::Message(user_text("build it")));
@@ -488,7 +503,7 @@ mod tests {
         // What it cost is counted, also after the next answer in the main chat.
         let cost = s.app.side.cost;
         assert!(cost > 0.0 && s.app.status.cost == cost);
-        s.app.on_agent(AgentEvent::Usage { turn: Usage::default(), cost_usd: 1.0, total_cost_usd: 1.0, context_tokens: 5 });
+        s.app.on_agent(AgentEvent::Usage { model: "m".into(), turn: Usage::default(), cost_usd: 1.0, total_cost_usd: 1.0, context_tokens: 5 });
         assert_eq!(s.app.status.cost, 1.0 + cost);
         assert_eq!(s.app.store.load_messages(s.app.session_id.as_ref().unwrap()).unwrap().len(), 1);
 

@@ -56,7 +56,8 @@ pub enum AgentEvent {
     Message(Value),
     /// The history was replaced (after /compact or /rewind).
     HistoryReplaced(Vec<Value>),
-    Usage { turn: Usage, cost_usd: f64, total_cost_usd: f64, context_tokens: u64 },
+    /// What a request used, and the model whose price it has.
+    Usage { model: String, turn: Usage, cost_usd: f64, total_cost_usd: f64, context_tokens: u64 },
     Todos(Vec<Todo>),
     Notice(String),
     /// A limit was hit, or something went on in another way than asked.
@@ -103,8 +104,6 @@ pub struct Agent {
     pub cwd: PathBuf,
     pub mcp: Arc<McpHub>,
     pub total_usage: Usage,
-    /// What each model of this session used, to count again at a new price.
-    pub spent: BTreeMap<String, Usage>,
     pub total_cost: f64,
     pub context_tokens: u64,
     pub checkpoints: Vec<Checkpoint>,
@@ -165,7 +164,6 @@ impl Agent {
             cwd,
             mcp: Arc::new(McpHub::default()),
             total_usage: Usage::default(),
-            spent: BTreeMap::new(),
             total_cost: 0.0,
             context_tokens: 0,
             checkpoints: Vec::new(),
@@ -343,27 +341,16 @@ impl Agent {
         }
     }
 
-    /// Changes the prices and counts what was used so far again. Returns by how
-    /// much the cost changed.
-    pub fn reprice(&mut self, prices: &BTreeMap<String, [f64; 2]>, cache_prices: &BTreeMap<String, f64>) -> f64 {
-        let sum = |a: &Self| a.spent.iter().map(|(m, u)| cost_usd(m, u)).sum::<f64>();
-        let before = sum(self);
-        nyxar_providers::set_prices(prices, cache_prices);
-        let by = sum(self) - before;
-        self.total_cost += by;
-        by
-    }
-
     fn record_usage(&mut self, r: &ChatResponse, tx: &mpsc::UnboundedSender<AgentEvent>) {
         // Some providers answer under another name than the one asked for.
         let same = r.model.is_empty() || (self.fallback.is_none() && price_per_mtok(&r.model).is_none());
         let model = if same { self.model.clone() } else { r.model.clone() };
         let cost = cost_usd(&model, &r.usage);
-        self.spent.entry(model).or_default().add(&r.usage);
         self.total_usage.add(&r.usage);
         self.total_cost += cost;
         self.context_tokens = r.usage.context_tokens();
         let _ = tx.send(AgentEvent::Usage {
+            model,
             turn: r.usage,
             cost_usd: cost,
             total_cost_usd: self.total_cost,
@@ -860,25 +847,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_price_counts_for_what_was_used() {
+    async fn usage_names_the_model_that_has_the_price() {
         let mut answer = reply(vec![json!({"type": "text", "text": "ok"})], StopReason::EndTurn);
         answer.model = "answers-under-another-name".into();
         answer.usage = Usage { input_tokens: 1_000_000, output_tokens: 500_000, ..Default::default() };
         let mut agent = Agent::new(Arc::new(Scripted(Mutex::new(vec![answer]))), "test", "maker/priced-1", std::env::temp_dir());
-        agent.run(user_text("hi"), mpsc::unbounded_channel().0).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        agent.run(user_text("hi"), tx).await;
         assert_eq!(agent.total_cost, 0.0);
+        let mut named = None;
+        while let Ok(e) = rx.try_recv() {
+            if let AgentEvent::Usage { model, .. } = e {
+                named = Some(model);
+            }
+        }
+        assert_eq!(named.as_deref(), Some("maker/priced-1"));
         let prices = BTreeMap::from([("priced".to_string(), [3.0, 10.0])]);
         let mut cached = BTreeMap::new();
-        assert_eq!(agent.reprice(&prices, &cached), 8.0);
-        assert_eq!(agent.reprice(&prices, &cached), 0.0);
-        assert_eq!(agent.total_cost, 8.0);
+        nyxar_providers::set_prices(&prices, &cached);
+        assert_eq!(cost_usd("maker/priced-1", &agent.total_usage), 8.0);
 
         // Input from the cache has a price of its own, a tenth unless it is set.
         let used = Usage { input_tokens: 1_000_000, cache_read_tokens: 10_000_000, ..Default::default() };
         let near = |usd: f64| assert!((cost_usd("maker/priced-1", &used) - usd).abs() < 1e-9, "{}", cost_usd("maker/priced-1", &used));
         near(3.0 + 3.0);
         cached.insert("priced".into(), 0.05);
-        assert_eq!(agent.reprice(&prices, &cached), 0.0);
+        nyxar_providers::set_prices(&prices, &cached);
         near(3.0 + 0.5);
     }
 

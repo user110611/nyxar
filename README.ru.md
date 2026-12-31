@@ -164,14 +164,17 @@ nyxar update                            # обновиться до послед
 | протянуть мышью | выделить текст и скопировать его |
 | двойной, тройной клик | скопировать слово, абзац |
 | `f1`, `f2` | справка и настройки |
+| `f3` | пересчитать цену чата |
 
 Выделенный текст попадает в буфер обмена, как только отпустить кнопку: без отступов, рамок и номеров строк, а перенесенные по ширине окна строки склеиваются обратно. Если тянуть к верхнему краю чата или ниже нижнего, он листается. `ctrl+c` копирует выделенное еще раз, `esc` снимает выделение. Выделить что угодно средствами самого терминала можно с зажатым `shift`; отдать ему мышь совсем — в `f2`, «Мышь».
 
 ## Команды
 
-`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
 
 Для выбора хватает первых букв: `/effort hi`, `/mode pl`, `/model qw`. Без уточнения `/effort`, `/mode`, `/lang` и `/profile` показывают список. Выбранная модель остается во всех чатах и после перезапуска.
+
+`f3` или `/recount` пересчитывает цену чата по ценам из `f2`. В чатах до версии 0.9.2 не записано, сколько входа взято из кэша: nyxar берет долю из новых чатов с той же моделью, а `/recount 90` задает ее вручную, в процентах. `/recount back` возвращает прежнюю сумму.
 
 Ответ команды и вывод `!команды` появляются в окошке над полем ввода и остаются на виду, пока nyxar пишет. `esc` или следующая команда закрывает его, длинный вывод листается колесом или `pgup`, `pgdn`.
 

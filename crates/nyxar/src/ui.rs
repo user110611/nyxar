@@ -699,10 +699,10 @@ fn entry_lines(app: &App, e: &Entry, is_last: bool, width: usize) -> Vec<Line<'s
             }
             Entry::Team { mates, .. } => team_lines(app, mates, w, &mut out),
             Entry::Notice(n) => {
-                out.push(Line::from(vec![Span::styled("  ※ ", th.faint()), edge(Join::New), Span::styled(msg(n), th.dim())]));
+                out.extend(wrap_plain(&msg(n), th.dim(), w, vec![Span::styled("  ※ ", th.faint())], vec![Span::raw("    ")]));
             }
             Entry::Success(s) => {
-                out.push(Line::from(vec![Span::styled("  ✓ ", th.ok()), edge(Join::New), Span::styled(msg(s), th.dim())]));
+                out.extend(wrap_plain(&msg(s), th.dim(), w, vec![Span::styled("  ✓ ", th.ok())], vec![Span::raw("    ")]));
             }
             Entry::Warning(m) => {
                 out.push(Line::raw(""));

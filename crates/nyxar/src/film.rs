@@ -763,7 +763,7 @@ async fn sessions(film: &mut Film) {
             app.store.set_title(&id, title).unwrap();
             let messages = history();
             app.store.replace_messages(&id, &messages[..(4 * (1 + i % 3))]).unwrap();
-            app.store.add_usage(&id, 21_000, 3_000, 0.18 + i as f64 * 0.07).unwrap();
+            app.store.add_usage(&id, "", nyxar_store::Used { input: 21_000, output: 3_000, ..Default::default() }, 0.18 + i as f64 * 0.07).unwrap();
             // Times are kept to the millisecond.
             std::thread::sleep(Duration::from_millis(2));
         }

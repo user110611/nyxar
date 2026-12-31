@@ -16,6 +16,7 @@ mod italian;
 mod keys;
 mod mic;
 mod pet;
+mod recount;
 mod select;
 mod settings;
 mod side;
@@ -398,8 +399,8 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
             AgentEvent::HistoryReplaced(ms) => {
                 let _ = store.replace_messages(&session_id, &ms);
             }
-            AgentEvent::Usage { turn, cost_usd, .. } => {
-                let _ = store.add_usage(&session_id, turn.input_tokens + turn.cache_read_tokens, turn.output_tokens, cost_usd);
+            AgentEvent::Usage { model, turn, cost_usd, .. } => {
+                let _ = store.add_usage(&session_id, &model, recount::noted(&turn), cost_usd);
             }
             AgentEvent::Error(e) => {
                 code = 1;
