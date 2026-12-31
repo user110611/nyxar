@@ -415,7 +415,16 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
         right.push(Span::styled(format!("  {} {}", tr("total", "всего"), tokens(all)), th.faint()));
     }
     let spent = app.cfg.budget_usd.and_then(|b| th.limit(s.cost / b, 0.8, 1.0));
-    right.push(Span::styled(format!("  ${:.2} ", s.cost), spent.unwrap_or(th.text())));
+    let plan = app.cfg.provider_entry(&s.provider).is_some_and(|e| e.kind == nyxar_config::ProviderKind::ChatGpt);
+    if plan {
+        right.push(Span::styled(format!("  {}", if width >= 100 { tr("Using ChatGPT plan", "Подписка ChatGPT") } else { "ChatGPT" }), th.dim()));
+    }
+    // What was paid before the plan stays in sight.
+    if plan && s.cost == 0.0 {
+        right.push(Span::raw(" "));
+    } else {
+        right.push(Span::styled(format!("  ${:.2} ", s.cost), spent.unwrap_or(th.text())));
+    }
     let wide = |v: &[Span]| v.iter().map(|s| s.content.width()).sum::<usize>();
     // The model stays in sight: everything else on the left makes room for it.
     let mut room = width.saturating_sub(wide(&right) + 1);
@@ -1142,14 +1151,18 @@ fn draw_sign_in(f: &mut Frame, app: &App, area: Rect) {
     let Overlay::SignIn(form) = &app.overlay else { return };
     let th = app.theme;
     let iw = area.width.min(80).saturating_sub(4) as usize;
-    let mut lines = Vec::new();
+    let mut blocks: Vec<Vec<Line<'static>>> = Vec::new();
     let mut say = |text: &str, style| {
-        lines.extend(wrap_plain(text, style, iw, vec![], vec![]));
-        lines.push(Line::raw(""));
+        let mut block = wrap_plain(text, style, iw, vec![], vec![]);
+        block.push(Line::raw(""));
+        blocks.push(block);
     };
+    let chatgpt = form.id == crate::signin::CHATGPT;
     say(
         if form.here {
             tr("Sign in or create an account in the browser. nyxar gets access by itself, there is no key to copy.", "Войди в аккаунт или создай его в браузере. Доступ nyxar получит сам, ключ копировать не нужно.")
+        } else if chatgpt {
+            tr("Open this link in a browser and sign in. The last page will not open: paste its address here.", "Открой ссылку в браузере и войди. Последняя страница не откроется: вставь сюда её адрес.")
         } else {
             tr("Open this link in a browser, sign in and paste the code from that page here.", "Открой ссылку в браузере, войди и вставь сюда код с той страницы.")
         },
@@ -1159,11 +1172,18 @@ fn draw_sign_in(f: &mut Frame, app: &App, area: Rect) {
     let link: Vec<char> = form.link.chars().collect();
     let link = link.chunks(iw.max(1)).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("\n");
     say(&link, th.dim());
-    say(tr("One account opens Claude, GPT, Gemini and models that cost nothing.", "Один аккаунт открывает Claude, GPT, Gemini и бесплатные модели."), th.dim());
+    say(
+        if chatgpt {
+            tr("Requests use your ChatGPT plan, Plus or Pro. nyxar itself takes no money.", "Запросы идут по твоей подписке ChatGPT, Plus или Pro. Сам nyxar денег не берёт.")
+        } else {
+            tr("One account opens Claude, GPT, Gemini and models that cost nothing.", "Один аккаунт открывает Claude, GPT, Gemini и бесплатные модели.")
+        },
+        th.dim(),
+    );
     if form.here {
         say(tr("Browser on another computer? Paste the address it ended up at.", "Браузер на другом компьютере? Вставь адрес, на котором он остановился."), th.faint());
     }
-    lines.pop();
+    let mut lines = Vec::new();
     // The end of it, where the caret is.
     let skip = (form.pasted.chars().count() + 3).saturating_sub(iw);
     let shown = format!("{}▏", form.pasted.chars().skip(skip).collect::<String>());
@@ -1171,11 +1191,26 @@ fn draw_sign_in(f: &mut Frame, app: &App, area: Rect) {
     let m = form.message.clone().unwrap_or_else(|| tr("Waiting for you to sign in…", "Жду, пока ты войдёшь…").into());
     lines.extend(wrap_plain(&msg(&m), th.marked(&m).unwrap_or(th.dim()), iw, vec![], vec![]));
     let keys = tr("enter open again · ctrl+y copy link · ctrl+k use a key · esc back", "enter открыть ещё раз · ctrl+y скопировать ссылку · ctrl+k ввести ключ · esc назад");
-    lines.extend(wrap_plain(keys, th.faint(), iw, vec![], vec![]));
+    let other = if form.known && !form.other { tr("ctrl+n another account · ", "ctrl+n другой аккаунт · ") } else { "" };
+    lines.extend(wrap_plain(&format!("{other}{keys}"), th.faint(), iw, vec![], vec![]));
+    // In a low terminal the explanations go first, and the link last of all:
+    // after the end of an attempt it leads nowhere.
+    let room = (area.height as usize).saturating_sub(4);
+    let height = |blocks: &[Vec<Line>]| blocks.iter().map(Vec::len).sum::<usize>() + lines.len();
+    while height(&blocks) > room && blocks.len() > 2 {
+        blocks.pop();
+    }
+    if height(&blocks) > room {
+        blocks.remove(0);
+    }
+    if height(&blocks) > room && form.over {
+        blocks.clear();
+    }
+    let lines: Vec<Line> = blocks.into_iter().flatten().chain(lines).collect();
 
     let r = centered(area, 80, lines.len() as u16 + 2);
     f.render_widget(Clear, r);
-    let block = panel(app, "OpenRouter");
+    let block = panel(app, if chatgpt { "Continue with ChatGPT" } else { &form.label });
     let inner = block.inner(r);
     f.render_widget(block, r);
     f.render_widget(Paragraph::new(lines), inner);

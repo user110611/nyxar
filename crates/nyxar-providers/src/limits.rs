@@ -132,6 +132,11 @@ pub(crate) fn report_context_window(model: &str, tokens: u64) {
     put(&REPORTED, model, tokens);
 }
 
+/// Whether the provider or the user has said how much a model can hold.
+pub(crate) fn is_window_known(model: &str) -> bool {
+    for_model(&read(&CONFIGURED), model).is_some() || read(&REPORTED).contains_key(model)
+}
+
 /// How many tokens a model can hold: from the config, from the provider, or
 /// what is known about its family.
 pub fn context_window(model: &str) -> u64 {

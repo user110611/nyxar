@@ -28,7 +28,7 @@ pub struct OpenAiProvider {
 
 /// The efforts to try for the one asked for: services know different levels,
 /// and many know none.
-fn lower_efforts(asked: &str) -> Vec<&str> {
+pub(crate) fn lower_efforts(asked: &str) -> Vec<&str> {
     let known = ["max", "xhigh", "high"];
     match known.iter().position(|k| *k == asked) {
         Some(at) => known[at..].iter().copied().chain([""]).collect(),

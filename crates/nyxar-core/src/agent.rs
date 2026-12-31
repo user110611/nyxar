@@ -390,6 +390,7 @@ impl Agent {
 
     pub(crate) async fn turn(&mut self, user_message: Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
         self.close_dangling_calls(tx);
+        self.provider.prepare(&self.model).await;
         if self.context_tokens > context_window(&self.model) * 85 / 100 {
             let _ = tx.send(AgentEvent::Warning("Context is almost full; compacting first.".into()));
             self.compact(tx).await?;

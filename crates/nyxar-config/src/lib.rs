@@ -12,6 +12,11 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 const KEYRING_SERVICE: &str = "nyxar";
+/// How many characters go into one entry. Windows takes 2560 bytes, two for
+/// each; elsewhere more than one entry could mean more than one question.
+const PART: usize = if cfg!(windows) { 1200 } else { usize::MAX };
+/// Starts an entry that only says where the parts are.
+const PARTS: &str = "nyxar-parts:";
 
 /// The wire protocol a provider speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +27,9 @@ pub enum ProviderKind {
     /// Any OpenAI-compatible `/chat/completions` endpoint
     /// (OpenAI, Gemini, OpenRouter, Ollama, LM Studio, vLLM, ...).
     OpenAi,
+    /// OpenAI at the expense of the user's ChatGPT plan. The key is the whole
+    /// sign-in, as JSON.
+    ChatGpt,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +196,7 @@ pub fn builtin_providers() -> BTreeMap<String, ProviderEntry> {
         );
     };
     add("anthropic", ProviderKind::Anthropic, "Anthropic", "", Some("ANTHROPIC_API_KEY"), false);
+    add("chatgpt", ProviderKind::ChatGpt, "ChatGPT", "https://api.openai.com/v1", None, false);
     add("openai", ProviderKind::OpenAi, "OpenAI", "https://api.openai.com/v1", Some("OPENAI_API_KEY"), false);
     add(
         "gemini",
@@ -313,26 +322,73 @@ impl Secrets {
         keyring::Entry::new(KEYRING_SERVICE, provider).map_err(|e| anyhow::anyhow!("keychain: {e}"))
     }
 
-    pub fn set(provider: &str, key: &str) -> Result<()> {
-        Self::entry(provider)?
-            .set_password(key.trim())
-            .map_err(|e| anyhow::anyhow!("could not save the key: {e}"))
+    fn write(name: &str, text: &str) -> Result<()> {
+        Self::entry(name)?.set_password(text).map_err(|e| anyhow::anyhow!("could not save the key: {e}"))
     }
 
-    pub fn delete(provider: &str) -> Result<()> {
-        match Self::entry(provider)?.delete_credential() {
+    fn remove(name: &str) -> Result<()> {
+        match Self::entry(name)?.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(anyhow::anyhow!("could not delete the key: {e}")),
         }
     }
 
+    fn head(provider: &str) -> Option<String> {
+        Self::entry(provider).ok()?.get_password().ok().filter(|k| !k.trim().is_empty())
+    }
+
+    /// The names of the parts that an entry refers to, if it is no key itself.
+    fn parts(provider: &str, head: &str) -> Option<Vec<String>> {
+        let (set, n) = head.strip_prefix(PARTS)?.split_once(':')?;
+        Some((0..n.parse::<usize>().ok()?.min(100)).map(|i| format!("{provider}.{set}{i}")).collect())
+    }
+
+    /// Saves a key. A long one goes into several entries, which are complete
+    /// before the main entry refers to them.
+    pub fn set(provider: &str, key: &str) -> Result<()> {
+        let key = key.trim();
+        let old = Self::head(provider).unwrap_or_default();
+        let old_parts = Self::parts(provider, &old).unwrap_or_default();
+        if key.len() <= PART {
+            Self::write(provider, key)?;
+        } else {
+            let set = if old.starts_with(&format!("{PARTS}a:")) { 'b' } else { 'a' };
+            let chars: Vec<char> = key.chars().collect();
+            let parts: Vec<String> = chars.chunks(PART).map(|c| c.iter().collect()).collect();
+            for (i, part) in parts.iter().enumerate() {
+                Self::write(&format!("{provider}.{set}{i}"), part)?;
+            }
+            Self::write(provider, &format!("{PARTS}{set}:{}", parts.len()))?;
+        }
+        for name in old_parts {
+            let _ = Self::remove(&name);
+        }
+        Ok(())
+    }
+
+    pub fn delete(provider: &str) -> Result<()> {
+        let parts = Self::head(provider).and_then(|h| Self::parts(provider, &h)).unwrap_or_default();
+        Self::remove(provider)?;
+        parts.iter().try_for_each(|name| Self::remove(name))
+    }
+
+    fn saved(provider: &str) -> Option<String> {
+        // Another nyxar may be saving a new one: then its parts are there the
+        // second time.
+        for _ in 0..2 {
+            let head = Self::head(provider)?;
+            let Some(parts) = Self::parts(provider, &head) else { return Some(head) };
+            if let Some(whole) = parts.iter().map(|name| Self::head(name)).collect::<Option<String>>() {
+                return Some(whole);
+            }
+        }
+        None
+    }
+
     /// The key for a provider, from the keychain first, then its env variable.
     pub fn get(provider: &str, entry: Option<&ProviderEntry>) -> Option<(String, KeySource)> {
-        if let Ok(e) = Self::entry(provider)
-            && let Ok(k) = e.get_password()
-            && !k.trim().is_empty()
-        {
+        if let Some(k) = Self::saved(provider) {
             return Some((k, KeySource::Keychain));
         }
         let env = entry.and_then(|e| e.api_key_env.clone())?;
@@ -359,6 +415,24 @@ mod tests {
     fn masks_keys() {
         assert_eq!(mask_key("sk-ant-1234567890abcd"), "sk-a…abcd");
         assert_eq!(mask_key("short"), "••••");
+    }
+
+    #[test]
+    fn long_keys_come_back_whole() {
+        // The first use of the keychain picks the real one, so it comes first.
+        let _ = Secrets::get("nyxar-test", None);
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        let get = || Secrets::get("long", None).map(|k| k.0);
+        let long = |c: &str| format!("{c}{}", "0123456789".repeat(400));
+        for key in [long("a"), long("b"), "short".into(), long("c")] {
+            Secrets::set("long", &key).unwrap();
+            assert_eq!(get().unwrap(), key);
+        }
+        if cfg!(windows) {
+            assert!(Secrets::head("long.a0").is_some() && Secrets::head("long.b0").is_none());
+        }
+        Secrets::delete("long").unwrap();
+        assert!(get().is_none() && Secrets::head("long.a0").is_none());
     }
 
     #[test]

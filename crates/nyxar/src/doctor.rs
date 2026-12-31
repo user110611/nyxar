@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::i18n::tr;
-use nyxar_config::{Config, ProviderKind, Secrets, mask_key};
+use nyxar_config::{Config, ProviderKind, mask_key};
 
 const OK: &str = "✓";
 const FAIL: &str = "✗";
@@ -30,8 +30,10 @@ pub async fn run(cfg: &Config) -> String {
 
     out.push_str(tr("Providers\n", "Провайдеры\n"));
     for (id, entry) in &cfg.providers {
-        let key = Secrets::get(id, Some(entry));
+        let key = crate::signin::key(id, entry);
         let detail = match &key {
+            // People show this text to others, so it does not say who.
+            Some(_) if entry.kind == ProviderKind::ChatGpt => tr("signed in", "вход выполнен").into(),
             Some((k, src)) => format!("{} ({:?})", mask_key(k), src),
             None if entry.key_optional => tr("no key needed", "ключ не нужен").into(),
             None if crate::signin::offered(id, entry) => tr("not connected; /login signs you in in the browser", "не подключён; вход в браузере через /login").into(),

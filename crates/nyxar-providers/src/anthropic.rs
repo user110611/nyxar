@@ -37,7 +37,7 @@ impl AnthropicProvider {
 
     fn params(&self, req: &ChatRequest) -> MessageCreateParams {
         let messages: Vec<BetaMessageParam> =
-            req.messages.iter().cloned().map(BetaMessageParam::from_raw).collect();
+            req.messages.iter().filter_map(without_foreign_blocks).map(BetaMessageParam::from_raw).collect();
         let tools: Vec<BetaToolUnion> = req
             .tools
             .iter()
@@ -137,6 +137,19 @@ impl Provider for AnthropicProvider {
     }
 }
 
+/// A message without what only OpenAI understands, if anything is left of it.
+fn without_foreign_blocks(m: &Value) -> Option<Value> {
+    let mut m = m.clone();
+    if let Some(blocks) = m["content"].as_array_mut() {
+        let before = blocks.len();
+        blocks.retain(|b| b["type"] != crate::chatgpt::ITEMS);
+        if blocks.is_empty() && before > 0 {
+            return None;
+        }
+    }
+    Some(m)
+}
+
 /// Turns a Messages API reply into a canonical response.
 fn parse_message(v: &Value) -> ChatResponse {
     let mut content: Vec<Value> = v["content"].as_array().cloned().unwrap_or_default();
@@ -190,6 +203,16 @@ fn parse_message(v: &Value) -> ChatResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_openai_keeps_for_itself_stays_out() {
+        let text = json!({"type": "text", "text": "ok"});
+        let own = json!({"type": crate::chatgpt::ITEMS, "items": []});
+        let m = |blocks: Value| json!({"role": "assistant", "content": blocks});
+        assert_eq!(without_foreign_blocks(&m(json!([text, own]))), Some(m(json!([text]))));
+        assert_eq!(without_foreign_blocks(&m(json!([own]))), None);
+        assert_eq!(without_foreign_blocks(&json!({"role": "user", "content": "hi"})), Some(json!({"role": "user", "content": "hi"})));
+    }
 
     #[test]
     fn drops_blocks_before_fallback() {

@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets, mask_key};
+use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
 use nyxar_core::{AGENTS_TOOL, Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, ULTRACODE, generate_title, is_limit};
 use nyxar_mcp::McpHub;
+use nyxar_providers::chatgpt::USAGE_PAGE;
 use nyxar_providers::{
     ChatRequest, ChatResponse, ModelInfo, Provider, SharedProvider, StreamEvent, Usage, anthropic_models, build_provider, user_text,
 };
@@ -155,6 +156,14 @@ impl LoginForm {
 
 /// Waits for the user to sign in in the browser.
 pub struct SignInBox {
+    /// The provider, and how it is called.
+    pub id: String,
+    pub label: String,
+    /// An account was used before, and this is an attempt with another one.
+    pub known: bool,
+    pub other: bool,
+    /// This attempt has ended; enter starts a new one.
+    pub over: bool,
     pub link: String,
     /// Whether the browser comes back here by itself.
     pub here: bool,
@@ -209,9 +218,11 @@ pub enum UiMsg {
     /// Whether a copied key works, or why it does not.
     KeyChecked { provider: String, key: String, result: Result<(), String> },
     /// The key from a sign-in in the browser.
-    SignedIn(String),
-    /// What went wrong with it.
-    SignInProblem(String),
+    SignedIn { provider: String, model: String },
+    /// What went wrong with it, and whether that was the end of it.
+    SignInProblem(String, bool),
+    /// Whether OpenAI confirmed the end of a sign-in.
+    SignedOut(Result<bool, String>),
     Aside { title: String, body: String },
     ShellDone { command: String, output: String, ok: bool },
     Mcp(Arc<McpHub>),
@@ -262,7 +273,7 @@ impl Provider for NoProvider {
 
 pub fn make_provider(cfg: &Config, id: &str) -> Result<SharedProvider> {
     let entry = cfg.provider_entry(id).ok_or_else(|| anyhow!("unknown provider {id}"))?;
-    let key = Secrets::get(id, Some(entry)).map(|k| k.0);
+    let key = signin::key(id, entry).map(|k| k.0);
     if key.is_none() && !entry.key_optional && entry.kind != ProviderKind::Anthropic {
         bail!("{} is not connected. Sign in with /login.", entry.label);
     }
@@ -278,14 +289,16 @@ async fn try_key(mut cfg: Config, id: String, typed: String) -> Result<String, S
         } else {
             cfg.providers.remove(&id).ok_or_else(|| anyhow!("unknown provider"))?
         };
-        let key = if typed.is_empty() { Secrets::get(&id, Some(&entry)).map(|k| k.0) } else { Some(typed) };
+        let key = if typed.is_empty() { signin::key(&id, &entry).map(|k| k.0) } else { Some(typed) };
         if signin::key_page(&id, &entry).is_some() {
             // With models of its own the list would do without an answer.
             entry.models.clear();
         }
         if signin::offered(&id, &entry) {
             let Some(key) = &key else { bail!("{} is not connected. Sign in with /login.", entry.label) };
-            signin::check_key(&entry, key).await?;
+            if id == signin::PROVIDER {
+                signin::check_key(&entry, key).await?;
+            }
         }
         let p = build_provider(&id, &entry, key)?;
         if entry.kind == ProviderKind::Anthropic {
@@ -329,10 +342,11 @@ pub fn make_team(cfg: &Config) -> (Vec<Mate>, Vec<String>) {
 }
 
 pub fn key_status(id: &str, entry: &ProviderEntry) -> String {
-    match Secrets::get(id, Some(entry)) {
-        Some((k, nyxar_config::KeySource::Keychain)) => format!("{}  {}", t("connected"), mask_key(&k)),
-        Some((k, nyxar_config::KeySource::Env)) => format!("{}  {}", t("from env"), mask_key(&k)),
+    match signin::key(id, entry) {
+        Some((k, nyxar_config::KeySource::Keychain)) => format!("{}  {}", t("connected"), signin::shown(entry, &k)),
+        Some((k, nyxar_config::KeySource::Env)) => format!("{}  {}", t("from env"), signin::shown(entry, &k)),
         None if entry.key_optional => t("no key needed").to_string(),
+        None if id == signin::CHATGPT && signin::offered(id, entry) => tr("Continue with ChatGPT, Plus or Pro", "Continue with ChatGPT, Plus или Pro").to_string(),
         None if signin::offered(id, entry) => tr("sign in with an account, no key", "вход по аккаунту, без ключа").to_string(),
         None => t("not connected").to_string(),
     }
@@ -1372,18 +1386,23 @@ impl App {
                 match k.code {
                     KeyCode::Esc => {
                         self.stop_sign_in();
+                        self.renew_keys();
                         return self.open_login();
                     }
                     KeyCode::Char('k') if ctrl => {
                         self.stop_sign_in();
-                        return self.start_login(signin::PROVIDER);
+                        // The keys for the models of ChatGPT are those of OpenAI.
+                        let provider = if f.id == signin::CHATGPT { "openai" } else { &f.id };
+                        return self.start_login(provider);
                     }
+                    KeyCode::Char('n') if ctrl && f.known && !f.other => return self.start_sign_in(&f.id, true, true).await,
                     KeyCode::Char('y') if ctrl => {
                         f.message = Some(match clip::copy(&f.link) {
                             Ok(()) => format!("✓ {}", tr("Link copied", "Ссылка скопирована")),
                             Err(e) => format!("✗ {e}"),
                         });
                     }
+                    KeyCode::Enter if f.over => return self.start_sign_in(&f.id, f.other, true).await,
                     KeyCode::Enter if f.pasted.trim().is_empty() => f.open(),
                     KeyCode::Enter => {
                         let _ = f.send.send(std::mem::take(&mut f.pasted));
@@ -1474,10 +1493,16 @@ impl App {
                     }
                     KeyCode::Char('x') if ctrl && p.kind == PickKind::Provider => {
                         if let Some(it) = p.selected().cloned() {
+                            if signin::known_account(&it.key).is_some() {
+                                self.sign_out(&it.key);
+                                self.overlay = Overlay::Picker(p);
+                                return;
+                            }
                             match Secrets::delete(&it.key) {
                                 Ok(()) => p.hint = format!("Key for {} removed", it.label),
                                 Err(e) => p.hint = e.to_string(),
                             }
+                            self.renew_keys();
                             for item in &mut p.items {
                                 if let Some(entry) = self.cfg.provider_entry(&item.key) {
                                     item.detail = key_status(&item.key, entry);
@@ -1527,7 +1552,7 @@ impl App {
             }
             PickKind::Provider => {
                 if self.cfg.provider_entry(&it.key).is_some_and(|e| signin::offered(&it.key, e)) {
-                    return self.start_sign_in().await;
+                    return self.start_sign_in(&it.key, false, false).await;
                 }
                 self.start_login(&it.key);
             }
@@ -1574,7 +1599,7 @@ impl App {
                 group: String::new(),
             })
             .collect();
-        items.sort_by_key(|i| (i.key != signin::PROVIDER, i.key != "anthropic", i.label.clone()));
+        items.sort_by_key(|i| (i.key != signin::PROVIDER, i.key != signin::CHATGPT, i.key != "anthropic", i.label.clone()));
         items.push(PickItem {
             key: "__custom".into(),
             label: "Custom endpoint".into(),
@@ -1589,19 +1614,28 @@ impl App {
         ));
     }
 
-    /// Opens the browser to sign in to OpenRouter and waits for it.
-    async fn start_sign_in(&mut self) {
+    /// Opens the browser to sign in and waits for it. With `other` the user has
+    /// asked for another account than the known one; with `sure` the browser
+    /// opens even if there is an account already.
+    async fn start_sign_in(&mut self, id: &str, other: bool, sure: bool) {
         self.stop_sign_in();
+        let Some(entry) = self.cfg.provider_entry(id).cloned() else { return };
         let here = !signin::is_remote();
-        let attempt = match signin::SignIn::start(here).await {
+        let attempt = match signin::SignIn::start(id, here, other).await {
             Ok(a) => a,
             Err(e) => return self.error(format!("{e:#}")),
         };
         let (send, pasted) = mpsc::unbounded_channel();
-        let mut form = SignInBox { link: attempt.link.clone(), here, pasted: String::new(), message: None, send };
-        let connected = self.cfg.provider_entry(signin::PROVIDER).is_some_and(|e| Secrets::get(signin::PROVIDER, Some(e)).is_some());
-        if connected {
-            form.message = Some(tr("Already connected. Press enter to sign in to another account.", "Уже подключено. Нажми enter, чтобы войти в другой аккаунт.").into());
+        let (id, label) = (id.to_string(), entry.label.clone());
+        let known = signin::known_account(&id).is_some();
+        let mut form = SignInBox { id: id.clone(), label, known, other, over: false, link: attempt.link.clone(), here, pasted: String::new(), message: None, send };
+        if !sure && signin::key(&id, &entry).is_some() {
+            let text = if known {
+                tr("Already connected. Press enter to sign in again.", "Уже подключено. Нажми enter, чтобы войти ещё раз.")
+            } else {
+                tr("Already connected. Press enter to sign in to another account.", "Уже подключено. Нажми enter, чтобы войти в другой аккаунт.")
+            };
+            form.message = Some(text.into());
         } else if here {
             form.open();
         }
@@ -1609,8 +1643,14 @@ impl App {
         let tx = self.ui_tx.clone();
         let task = tokio::spawn(async move {
             let problems = tx.clone();
-            let end = attempt.key(pasted, move |e| drop(problems.send(UiMsg::SignInProblem(e)))).await;
-            let _ = tx.send(end.map_or_else(|e| UiMsg::SignInProblem(e.to_string()), UiMsg::SignedIn));
+            let end = async {
+                let key = attempt.key(pasted, move |e| drop(problems.send(UiMsg::SignInProblem(e, false)))).await?;
+                signin::connect(&id, &entry, &key).await
+            };
+            let _ = tx.send(match end.await {
+                Ok(model) => UiMsg::SignedIn { provider: id, model },
+                Err(e) => UiMsg::SignInProblem(format!("{e:#}"), true),
+            });
         });
         self.signing_in = Some(task.abort_handle());
     }
@@ -1621,34 +1661,74 @@ impl App {
         }
     }
 
-    fn signed_in(&mut self, key: &str) {
+    fn signed_in(&mut self, id: &str, model: &str) {
         self.signing_in = None;
         let waited = matches!(self.overlay, Overlay::SignIn(_));
-        if let Err(e) = Secrets::set(signin::PROVIDER, key) {
-            if waited {
-                self.overlay = Overlay::None;
-            }
-            return self.error(e.to_string());
+        let label = self.cfg.provider_entry(id).map_or(id, |e| &e.label).to_string();
+        self.success(format!("{label} connected."));
+        let plan = id == signin::CHATGPT;
+        if plan && self.status.provider == id {
+            self.say_plan();
         }
-        self.success("OpenRouter connected.");
         let mut cfg = self.cfg.clone();
-        if signin::adopt(&mut cfg) {
+        if signin::adopt(&mut cfg, id, model) {
             self.apply_model(&cfg.provider, &cfg.model, true);
         }
         self.renew_keys();
         if waited {
             self.open_models(PickKind::Model);
             if let Overlay::Picker(p) = &mut self.overlay {
-                p.hint = "type free for models that cost nothing · enter apply · esc close".into();
+                if plan {
+                    // Only what the plan pays for, until the user looks further.
+                    (p.filter, p.sel) = (label, 0);
+                } else {
+                    p.hint = "type free for models that cost nothing · enter apply · esc close".into();
+                }
             }
         }
     }
 
-    /// Takes up the saved keys. The next turn goes out with them.
-    fn renew_keys(&mut self) {
-        if let Ok(provider) = make_provider(&self.cfg, &self.status.provider) {
-            self.provider = provider;
+    fn say_plan(&mut self) {
+        self.notice(format!("{} {USAGE_PAGE}", tr("You're using your ChatGPT plan. Usage and limits:", "Запросы идут по подписке ChatGPT. Расход и лимиты:")));
+    }
+
+    /// Ends the sign-in with an account, here and at OpenAI.
+    fn sign_out(&mut self, id: &str) {
+        if self.is_running() || self.side_is_busy() {
+            return self.warn("Wait until the current turn ends.");
         }
+        let (id, tx) = (id.to_string(), self.ui_tx.clone());
+        tokio::spawn(async move {
+            let end = nyxar_providers::chatgpt::sign_out(&id).await;
+            let _ = tx.send(UiMsg::SignedOut(end.map_err(|e| e.to_string())));
+        });
+    }
+
+    fn signed_out(&mut self, end: Result<bool, String>) {
+        let sure = match end {
+            Ok(sure) => sure,
+            Err(e) => return self.error(e),
+        };
+        self.renew_keys();
+        self.success(tr("Signed out of ChatGPT.", "Выход из ChatGPT выполнен."));
+        if !sure {
+            self.warn(tr("OpenAI did not confirm it. You can disconnect nyxar in the settings of ChatGPT.", "OpenAI не подтвердил выход. Отключить nyxar можно в настройках ChatGPT."));
+        }
+        if let Overlay::Picker(p) = &mut self.overlay
+            && p.kind == PickKind::Provider
+        {
+            for item in &mut p.items {
+                if let Some(entry) = self.cfg.provider_entry(&item.key) {
+                    item.detail = key_status(&item.key, entry);
+                }
+            }
+        }
+    }
+
+    /// Takes up the saved keys. The next turn goes out with them, and with none
+    /// after signing out.
+    fn renew_keys(&mut self) {
+        self.provider = make_provider(&self.cfg, &self.status.provider).unwrap_or_else(|e| Arc::new(NoProvider(e.to_string())));
         self.fallback = make_fallback(&self.cfg);
     }
 
@@ -1666,7 +1746,7 @@ impl App {
     }
 
     fn has_key(&self, provider: &str) -> bool {
-        self.cfg.provider_entry(provider).is_some_and(|e| Secrets::get(provider, Some(e)).is_some())
+        self.cfg.provider_entry(provider).is_some_and(|e| signin::key(provider, e).is_some())
     }
 
     /// Checks a key that the user copied or pasted, to connect if it works.
@@ -1983,7 +2063,7 @@ impl App {
             .cfg
             .providers
             .iter()
-            .filter(|(id, e)| e.key_optional || Secrets::get(id, Some(e)).is_some() || e.kind == ProviderKind::Anthropic)
+            .filter(|(id, e)| e.key_optional || signin::key(id, e).is_some() || e.kind == ProviderKind::Anthropic)
             .map(|(id, e)| (id.clone(), e.clone()))
             .collect();
         for (id, entry) in providers {
@@ -2058,7 +2138,7 @@ impl App {
             return;
         }
         self.provider = provider;
-        self.status.provider = provider_id.clone();
+        let before = std::mem::replace(&mut self.status.provider, provider_id.clone());
         self.status.model = model.to_string();
         self.cfg.provider = provider_id.clone();
         self.cfg.model = model.to_string();
@@ -2074,6 +2154,9 @@ impl App {
             });
         }
         self.notice(format!("Model: {model}"));
+        if provider_id == signin::CHATGPT && before != provider_id {
+            self.say_plan();
+        }
     }
 
     /// The model that `/model name` means, with its provider: one that is known
@@ -2686,11 +2769,24 @@ impl App {
                 _ => self.notice(m),
             },
             UiMsg::KeyChecked { provider, key, result } => self.key_checked(&provider, &key, result),
-            UiMsg::SignedIn(key) => self.signed_in(&key),
-            UiMsg::SignInProblem(e) => match &mut self.overlay {
-                Overlay::SignIn(f) => f.message = Some(format!("✗ {e}")),
-                _ => self.warn(e),
+            UiMsg::SignedIn { provider, model } => self.signed_in(&provider, &model),
+            UiMsg::SignInProblem(e, over) => match &mut self.overlay {
+                Overlay::SignIn(f) => {
+                    f.message = Some(format!("✗ {e}"));
+                    f.over = over;
+                    if over {
+                        // The account may be saved all the same.
+                        self.renew_keys();
+                    }
+                }
+                _ => {
+                    self.warn(e);
+                    if over {
+                        self.renew_keys();
+                    }
+                }
             },
+            UiMsg::SignedOut(end) => self.signed_out(end),
             UiMsg::Aside { title, body } => self.tell(Entry::Aside { title, body }),
             UiMsg::ShellDone { command, output, ok } => {
                 self.pet.play(if ok { Mood::Done } else { Mood::Fail });
@@ -2928,10 +3024,14 @@ impl App {
             "login" => self.open_login(),
             "logout" => {
                 let p = self.status.provider.clone();
+                if signin::known_account(&p).is_some() {
+                    return self.sign_out(&p);
+                }
                 match Secrets::delete(&p) {
                     Ok(()) => self.success(format!("Key for {p} removed from the keychain.")),
                     Err(e) => self.error(e.to_string()),
                 }
+                self.renew_keys();
             }
             "model" | "models" => {
                 match self.meant_model(args) {
@@ -3048,14 +3148,17 @@ impl App {
             }
             "cost" => {
                 let s = &self.status;
+                let plan = self.cfg.provider_entry(&s.provider).is_some_and(|e| e.kind == ProviderKind::ChatGpt);
                 self.notice(format!(
                     "This session: {} input, {} output tokens · ${:.4}{}",
                     crate::text::tokens(s.tokens_in),
                     crate::text::tokens(s.tokens_out),
                     s.cost,
-                    if nyxar_providers::price_per_mtok(&s.model).is_none() { " (no price known for this model: set it in f2)" } else { "" }
+                    if !plan && nyxar_providers::price_per_mtok(&s.model).is_none() { " (no price known for this model: set it in f2)" } else { "" }
                 ));
-                if let Some(n) = self.ledger.cached().filter(|n| *n > 0) {
+                if plan {
+                    self.say_plan();
+                } else if let Some(n) = self.ledger.cached().filter(|n| *n > 0) {
                     self.notice(format!("Of the input, {} tokens came from the provider's cache, at a lower price.", crate::text::tokens(n)));
                 }
                 self.notice("Every request sends the whole conversation again, so the total is larger than the context.");
@@ -3073,6 +3176,9 @@ impl App {
                         crate::text::tokens(o),
                         format!("${c:.2}")
                     ));
+                }
+                if self.has_key(signin::CHATGPT) {
+                    body.push_str(&format!("\n{} {USAGE_PAGE}\n", tr("What is left of your ChatGPT plan:", "Сколько осталось от подписки ChatGPT:")));
                 }
                 self.overlay = Overlay::Text { title: "Usage, last 30 days".into(), body, scroll: 0 };
             }
@@ -3368,7 +3474,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
 
-        app.start_sign_in().await;
+        app.start_sign_in("openrouter", false, true).await;
         let task = app.signing_in.clone().unwrap();
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3509,12 +3615,51 @@ mod tests {
         let old = app.provider.clone();
         app.cfg.fallback_provider = Some("openrouter".into());
         app.cfg.fallback_model = Some("openrouter/free".into());
-        app.signed_in("sk-or-v1-made-up");
+        Secrets::set("openrouter", "sk-or-v1-made-up").unwrap();
+        app.signed_in("openrouter", "openrouter/free");
         assert!(!std::sync::Arc::ptr_eq(&old, &app.provider) && app.fallback.is_some());
         drop(busy);
         app.spawn_turn(|_, _| Box::pin(async {}));
         app.running.take().unwrap().await.unwrap();
         assert!(std::sync::Arc::ptr_eq(&app.agent.lock().await.provider, &app.provider));
+    }
+
+    #[tokio::test]
+    async fn chatgpt_can_be_signed_in_and_out() {
+        mock_keychain();
+        let account = nyxar_providers::chatgpt::Account { client_id: "oaiapp_1".into(), email: "me@example.com".into(), access_token: "at".into(), refresh_token: "rt".into(), expires_at: u64::MAX / 2, ..Default::default() };
+        let mut app = test_app();
+        let entry = app.cfg.provider_entry("chatgpt").unwrap().clone();
+        assert!(key_status("chatgpt", &entry).contains("Continue with ChatGPT") && make_provider(&app.cfg, "chatgpt").is_err());
+
+        Secrets::set("chatgpt", &account.to_text()).unwrap();
+        assert!(key_status("chatgpt", &entry).ends_with("me@example.com"));
+        app.apply_model("chatgpt", "gpt-x", false);
+        app.signed_in("chatgpt", "gpt-x");
+        assert_eq!(app.provider.id(), "chatgpt");
+        assert!(app.entries.iter().any(|e| matches!(e, Entry::Notice(n) if n.contains(USAGE_PAGE))));
+
+        // Not in the middle of an answer.
+        app.running = Some(tokio::spawn(async {}));
+        app.sign_out("chatgpt");
+        assert!(matches!(app.entries.last(), Some(Entry::Warning(_))));
+        app.running = None;
+
+        // Signed out, the name stays but the tokens are gone from the agent too.
+        let left = nyxar_providers::chatgpt::Account { access_token: String::new(), refresh_token: String::new(), ..account.clone() };
+        Secrets::set("chatgpt", &left.to_text()).unwrap();
+        app.signed_out(Ok(false));
+        assert!(!app.has_key("chatgpt") && signin::known_account("chatgpt").is_some());
+        assert!(matches!(app.entries.last(), Some(Entry::Warning(w)) if w.contains("did not confirm")));
+        app.spawn_turn(|_, _| Box::pin(async {}));
+        app.running.take().unwrap().await.unwrap();
+        assert_ne!(app.agent.lock().await.provider.id(), "chatgpt");
+
+        // Signed in again, but the list of models did not come: the account is used.
+        Secrets::set("chatgpt", &account.to_text()).unwrap();
+        app.on_msg(UiMsg::SignInProblem("no models".into(), true));
+        assert_eq!(app.provider.id(), "chatgpt");
+        Secrets::delete("chatgpt").unwrap();
     }
 
     #[tokio::test]
@@ -3528,6 +3673,27 @@ mod tests {
         screen.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
         let shown: String = screen.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(shown.contains("wxyz") && shown.contains("Test failed") && shown.contains("esc back"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn a_low_terminal_keeps_the_link_and_the_keys_of_a_sign_in() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = test_app();
+        // As long as the one of ChatGPT.
+        let link = format!("https://auth.openai.com/{}END", "x".repeat(540));
+        let long = "✗ You are signed in, but the models of ChatGPT did not come: ".to_string() + &"a long answer of the server ".repeat(5);
+        for (height, message, link_stays) in [(24, None, true), (24, Some(long.clone()), true), (16, Some(long), false)] {
+            let over = message.is_some();
+            app.overlay = Overlay::SignIn(SignInBox {
+                id: "chatgpt".into(), label: "ChatGPT".into(), known: true, other: false, over, link: link.clone(), here: true,
+                pasted: String::new(), message, send: mpsc::unbounded_channel().0,
+            });
+            let mut screen = Terminal::new(TestBackend::new(80, height)).unwrap();
+            screen.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+            let shown: String = screen.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            assert!(shown.contains("esc back") && shown.contains("another account"), "{height}: {shown}");
+            assert_eq!(shown.contains("END"), link_stays, "{height}: {shown}");
+        }
     }
 
     #[tokio::test]

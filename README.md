@@ -38,7 +38,7 @@ nyxar reads and edits files, runs commands, searches your project, and asks befo
 - **Any model.** Claude (official SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, local Ollama and LM Studio, or your own endpoint. Switch model and provider on the fly with `/model`.
 - **Voice input.** Hold `f4` and speak: the words appear in the prompt right away. It runs TinyASR by Telegram, 75 languages, and the speech is recognized on your computer and never leaves it. The speech language is set separately from the interface language.
 - **Several models on one task.** `/team add a CSV export with tests`: the main model splits the work, the others do their parts at the same time, and it checks the result and puts everything together. `/team` without a task picks who helps; the models can come from different providers. You see what each one is doing and what it costs. Two models never edit the same file at once, and `/rewind` undoes the work of the whole team.
-- **Sign in with an account.** `/login` opens the browser, you sign in to OpenRouter, and nyxar gets access by itself. There is no key to copy. One account covers Claude, GPT, Gemini and free models.
+- **Sign in with an account.** `/login` opens the browser, you sign in, and nyxar gets access by itself. There is no key to copy. An OpenRouter account covers Claude, GPT, Gemini and free models. With a ChatGPT account, GPT runs on your Plus or Pro plan.
 - **Keys in the system keychain.** For Claude, GPT and Gemini directly, `/login` opens the page with the keys in the browser. Create a key there and copy it: nyxar checks it and connects. On Windows it notices the copied key by itself, on macOS and Linux you paste it. The key is stored in Windows Credential Manager, macOS Keychain or Secret Service, not in a file.
 - **Permissions under control.** Modes: ask, auto-edit, plan and bypass. You see the whole command before it runs; `pgup` and `pgdn` scroll a long one. Your answers: allow once, allow for the session, or deny and explain what to do instead. nyxar asks separately about every file outside the project folder, even if it only needs to read it.
 - **History and undo.** Sessions are stored locally in SQLite. There is `/resume` with search, fork and `nyxar -c`. `/rewind` takes both the files and the conversation back to any request.
@@ -114,13 +114,16 @@ nyxar -p "explain src/main.rs"          # one request, no interface
 nyxar -p "find TODO" --json             # JSON events for scripts and CI
 nyxar -p "add tests" --team             # all models from team do the task
 nyxar login                             # sign in to OpenRouter in the browser
+nyxar login chatgpt                     # the same with your ChatGPT plan
 nyxar doctor                            # check keys, network and MCP
 nyxar update                            # update to the latest version
 ```
 
 The easiest way to start: `/login`, "OpenRouter", sign in in the browser. nyxar turns on the free models right away; pick another one in `/model`. Paid models are charged to your OpenRouter balance. If nyxar runs on a server over SSH, open the link on your own computer and paste the code from that page.
 
-To use Claude directly you need an API key from the Claude Console: `/login`, "Anthropic", and the page for it opens in the browser. There is nothing else to install. The `ANTHROPIC_API_KEY` variable and an existing `ant auth login` sign-in work too. You cannot sign in with a Claude Pro or Max subscription: Anthropic does not allow third-party programs to do that.
+Have ChatGPT Plus or Pro? Choose "ChatGPT" in `/login`: requests use your plan, and no API key is needed. This is OpenAI's official [Sign in with ChatGPT](https://developers.openai.com/siwc), still in preview. What is left of the plan and the limit for nyxar are in the [ChatGPT settings](https://chatgpt.com/settings/usage). `/logout` ends the sign-in.
+
+To use Claude directly you need an API key from the Claude Console: `/login`, "Anthropic", and the page for it opens in the browser. There is nothing else to install. The `ANTHROPIC_API_KEY` variable and an existing `ant auth login` sign-in work too. You cannot sign in with a Claude Pro or Max subscription: Anthropic does not allow third-party programs to do that. Google does not lend Gemini plans to nyxar either, so Gemini needs a key or OpenRouter.
 
 <p align="center">
   <img src="assets/screenshot-signin.svg" alt="Signing in to OpenRouter in the browser" width="820">

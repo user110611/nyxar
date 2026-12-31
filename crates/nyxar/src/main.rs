@@ -89,8 +89,15 @@ struct Cli {
 enum Cmd {
     /// Check keys, network and MCP servers.
     Doctor,
-    /// Sign in to OpenRouter in the browser, without an API key.
-    Login,
+    /// Sign in with an account in the browser, without an API key.
+    Login {
+        /// openrouter or chatgpt.
+        #[arg(default_value = signin::PROVIDER)]
+        provider: String,
+        /// Sign in to another ChatGPT account than before.
+        #[arg(long)]
+        other: bool,
+    },
     /// Install the latest version from GitHub.
     Update,
     /// List recent sessions.
@@ -102,7 +109,9 @@ enum Cmd {
 fn main() -> Result<()> {
     update::init();
     let runtime = tokio::runtime::Runtime::new()?;
-    let restart = runtime.block_on(run(Cli::parse()))?;
+    let end = runtime.block_on(run(Cli::parse()));
+    nyxar_providers::chatgpt::finish_renewal();
+    let restart = end?;
     // Nothing of this version may go on next to the new one.
     runtime.shutdown_timeout(Duration::from_secs(2));
     restart.map_or(Ok(()), |args| update::restart(&args))
@@ -140,7 +149,7 @@ async fn run(cli: Cli) -> Result<Option<Vec<String>>> {
             print!("{}", doctor::run(&cfg).await);
             return Ok(None);
         }
-        Some(Cmd::Login) => return signin::in_terminal(&mut cfg).await.map(|()| None),
+        Some(Cmd::Login { provider, other }) => return signin::in_terminal(&mut cfg, &provider, other).await.map(|()| None),
         Some(Cmd::Update) => {
             let Some(version) = update::check().await? else {
                 println!("nyxar {} · {}", update::CURRENT, i18n::tr("this is the latest version", "это последняя версия"));
@@ -348,6 +357,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
             _ = tokio::signal::ctrl_c() => {
                 run.abort();
                 let _ = run.await;
+                nyxar_providers::chatgpt::finish_renewal();
                 std::process::exit(130);
             }
         };

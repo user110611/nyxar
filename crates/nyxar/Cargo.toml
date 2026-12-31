@@ -13,6 +13,7 @@ readme = "../../README.md"
 anyhow = "1.0.105"
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 async-trait = "0.1.92"
+aws-lc-rs = "1.20.0"
 base64 = "0.23.1"
 chrono = "0.4.46"
 clap = { version = "4.6.10", features = ["derive"] }
@@ -22,13 +23,13 @@ futures = "0.3.34"
 getrandom = "0.4.4"
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-nyxar-config = { version = "0.9.3", path = "../nyxar-config" }
-nyxar-core = { version = "0.9.3", path = "../nyxar-core" }
-nyxar-mcp = { version = "0.9.3", path = "../nyxar-mcp" }
-nyxar-providers = { version = "0.9.3", path = "../nyxar-providers" }
-nyxar-store = { version = "0.9.3", path = "../nyxar-store" }
+nyxar-config = { version = "0.10.0", path = "../nyxar-config" }
+nyxar-core = { version = "0.10.0", path = "../nyxar-core" }
+nyxar-mcp = { version = "0.10.0", path = "../nyxar-mcp" }
+nyxar-providers = { version = "0.10.0", path = "../nyxar-providers" }
+nyxar-store = { version = "0.10.0", path = "../nyxar-store" }
 ratatui = "0.30.2"
-reqwest = "0.13.5"
+reqwest = { version = "0.13.5", features = ["form"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 tinyasr = { path = "../../vendor/tinyasr" }

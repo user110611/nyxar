@@ -10,11 +10,13 @@ anthropic = "0.3.0"
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 futures = "0.3.34"
-nyxar-config = { version = "0.9.3", path = "../nyxar-config" }
-reqwest = { version = "0.13.5", features = ["json", "stream"] }
+nyxar-config = { version = "0.10.0", path = "../nyxar-config" }
+reqwest = { version = "0.13.5", features = ["form", "json", "stream"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.54.2", features = ["sync", "macros", "time"] }
+tokio = { version = "1.54.2", features = ["sync", "macros", "time", "rt"] }
 
 [dev-dependencies]
+# Keeps the tests away from the keychain of this computer.
+keyring-core = "1.1.0"
 tokio = { version = "1.54.2", features = ["net", "io-util", "rt"] }

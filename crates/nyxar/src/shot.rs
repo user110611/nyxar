@@ -464,6 +464,11 @@ async fn shots() -> Vec<(&'static str, String)> {
 
     let mut app = demo_app();
     app.overlay = Overlay::SignIn(crate::app::SignInBox {
+        id: "openrouter".into(),
+        label: "OpenRouter".into(),
+        known: false,
+        other: false,
+        over: false,
         link: "https://openrouter.ai/auth?code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&key_label=nyxar".into(),
         here: true,
         pasted: String::new(),

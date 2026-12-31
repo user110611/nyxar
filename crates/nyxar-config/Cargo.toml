@@ -11,3 +11,7 @@ dirs = "7.0.0"
 keyring = "4.2.0"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+
+[dev-dependencies]
+# Keeps the tests away from the keychain of this computer.
+keyring-core = "1.1.0"

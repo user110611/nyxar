@@ -58,6 +58,10 @@ pub fn own_price<T: Copy>(prices: &BTreeMap<String, T>, model: &str) -> Option<T
 /// Input and output price in US dollars per million tokens, when known. The
 /// config comes first.
 pub fn price_per_mtok(model: &str) -> Option<(f64, f64)> {
+    // The ChatGPT plan pays, whatever the model costs with a key.
+    if model.starts_with(crate::chatgpt::PLAN) {
+        return Some((0.0, 0.0));
+    }
     if let Some([input, output]) = own_price(&PRICES.read().unwrap_or_else(|e| e.into_inner()), model) {
         return Some((input, output));
     }
@@ -78,6 +82,9 @@ pub fn price_per_mtok(model: &str) -> Option<(f64, f64)> {
 /// Without one in the config it is a share of the input price: most providers
 /// ask for about a tenth.
 pub fn cache_price_per_mtok(model: &str) -> Option<f64> {
+    if model.starts_with(crate::chatgpt::PLAN) {
+        return Some(0.0);
+    }
     if let Some(own) = own_price(&CACHE_PRICES.read().unwrap_or_else(|e| e.into_inner()), model) {
         return Some(own);
     }

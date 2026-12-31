@@ -6,6 +6,7 @@
 
 mod anthropic;
 mod catalog;
+pub mod chatgpt;
 mod limits;
 mod openai;
 
@@ -187,6 +188,9 @@ pub trait Provider: Send + Sync {
         self.chat(&req, events).await
     }
 
+    /// Finds out what it takes to work with a model, such as its context window.
+    async fn prepare(&self, _model: &str) {}
+
     /// Streams one assistant turn, reporting progress on `events`.
     async fn chat(&self, req: &ChatRequest, events: &UnboundedSender<StreamEvent>) -> Result<ChatResponse>;
 
@@ -206,6 +210,7 @@ pub fn build_provider(
         nyxar_config::ProviderKind::Anthropic => {
             Arc::new(AnthropicProvider::new(id, api_key, &entry.base_url)?)
         }
+        nyxar_config::ProviderKind::ChatGpt => Arc::new(chatgpt::ChatGptProvider::new(id, &entry.base_url, api_key)?),
         nyxar_config::ProviderKind::OpenAi => Arc::new(OpenAiProvider::new(
             id,
             &entry.base_url,
