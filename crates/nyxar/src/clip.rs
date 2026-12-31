@@ -50,6 +50,15 @@ pub fn read(prefer_image: bool) -> Result<Clip> {
     Ok(text.map_or(Clip::Empty, Clip::Text))
 }
 
+/// The text on the clipboard. An error if another program holds it right now.
+pub fn text() -> Result<Option<String>> {
+    match with(|c| c.get_text())? {
+        Ok(t) => Ok(Some(t)),
+        Err(arboard::Error::ClipboardOccupied) => bail!("the clipboard is busy"),
+        Err(_) => Ok(None),
+    }
+}
+
 /// A number that grows with every clipboard change, where the system has one.
 pub fn change_count() -> Option<u32> {
     #[cfg(windows)]

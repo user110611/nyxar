@@ -130,6 +130,27 @@ pub struct LoginForm {
     pub focus: usize,
     pub message: Option<String>,
     pub custom: bool,
+    /// Where the provider hands out its keys.
+    pub page: Option<&'static str>,
+    /// The page is open: a key that the user copies there is taken.
+    pub watching: bool,
+    /// A copied or pasted key is being checked and will be saved if it works.
+    pub checking: bool,
+}
+
+impl LoginForm {
+    fn open_page(&mut self) {
+        let Some(page) = self.page else { return };
+        self.message = signin::open_in_browser(page).err().map(|e| format!("⚠ {e}"));
+        self.watching = self.message.is_none();
+    }
+
+    /// The user changed the key by hand, so what was found out is not about it.
+    fn edited(&mut self) {
+        if std::mem::take(&mut self.checking) {
+            self.message = None;
+        }
+    }
 }
 
 /// Waits for the user to sign in in the browser.
@@ -185,6 +206,8 @@ pub enum UiMsg {
     Models { provider: String, result: Result<Vec<ModelInfo>, String> },
     Title(String),
     LoginTest(String),
+    /// Whether a copied key works, or why it does not.
+    KeyChecked { provider: String, key: String, result: Result<(), String> },
     /// The key from a sign-in in the browser.
     SignedIn(String),
     /// What went wrong with it.
@@ -244,6 +267,46 @@ pub fn make_provider(cfg: &Config, id: &str) -> Result<SharedProvider> {
         bail!("{} is not connected. Sign in with /login.", entry.label);
     }
     build_provider(id, entry, key)
+}
+
+/// Asks the provider for something small with `typed`, or with the saved key if
+/// it is empty. Either way returns what to tell the user.
+async fn try_key(mut cfg: Config, id: String, typed: String) -> Result<String, String> {
+    let ask = async {
+        let mut entry = if id == "__custom" {
+            bail!("Save the endpoint first, then test it from the list.")
+        } else {
+            cfg.providers.remove(&id).ok_or_else(|| anyhow!("unknown provider"))?
+        };
+        let key = if typed.is_empty() { Secrets::get(&id, Some(&entry)).map(|k| k.0) } else { Some(typed) };
+        if signin::key_page(&id, &entry).is_some() {
+            // With models of its own the list would do without an answer.
+            entry.models.clear();
+        }
+        if signin::offered(&id, &entry) {
+            let Some(key) = &key else { bail!("{} is not connected. Sign in with /login.", entry.label) };
+            signin::check_key(&entry, key).await?;
+        }
+        let p = build_provider(&id, &entry, key)?;
+        if entry.kind == ProviderKind::Anthropic {
+            let req = ChatRequest {
+                model: "claude-haiku-5-5".into(),
+                system: String::new(),
+                messages: vec![user_text("Reply with OK.")],
+                tools: vec![],
+                max_tokens: 1024,
+                effort: "low".into(),
+                temperature: None,
+            };
+            let quiet = mpsc::unbounded_channel().0;
+            p.send(&req, &quiet).await?;
+            Ok::<String, anyhow::Error>("✓ Connection works.".into())
+        } else {
+            let n = tokio::time::timeout(std::time::Duration::from_secs(15), p.list_models()).await??.len();
+            Ok(format!("✓ Connection works: {n} models available."))
+        }
+    };
+    ask.await.map_err(|e| format!("{} Test failed: {e}", if is_limit(&e.to_string()) { "⚠" } else { "✗" }))
 }
 
 fn make_fallback(cfg: &Config) -> Option<(SharedProvider, String)> {
@@ -357,6 +420,11 @@ pub struct App {
     /// The sign-in that waits for the browser. It goes on when a question of
     /// the agent takes the place of its window.
     signing_in: Option<tokio::task::AbortHandle>,
+    /// The form for a key while a question of the agent is in its place, and the
+    /// clipboard as it was seen until then.
+    login_aside: Option<(LoginForm, Option<u32>)>,
+    /// The key that was just saved. It often gets pasted too, out of habit.
+    taken: Option<String>,
 }
 
 /// How Yux works with a tool.
@@ -532,6 +600,8 @@ impl App {
             restart: false,
             config_path: None,
             signing_in: None,
+            login_aside: None,
+            taken: None,
             cfg,
             cwd,
         };
@@ -699,8 +769,16 @@ impl App {
         self.swap_side();
         moved |= self.pull_selection();
         self.swap_side();
+        moved |= self.login_again();
         let now = clip::change_count();
         if now != self.clip_seen {
+            if matches!(&self.overlay, Overlay::Login(f) if f.watching) {
+                match clip::text() {
+                    Ok(text) => moved |= self.take_key(&text.unwrap_or_default()),
+                    // The browser is still writing. The next tick reads it.
+                    Err(_) => return moved,
+                }
+            }
             self.clip_seen = now;
             let had = std::mem::replace(&mut self.clip_image, clip::has_image());
             return moved || had != self.clip_image;
@@ -869,8 +947,18 @@ impl App {
             Event::Paste(_) if self.voice.is_on() && matches!(self.overlay, Overlay::None) => {}
             Event::Paste(s) => {
                 let line = s.trim().lines().next().unwrap_or_default();
+                if self.take_key(line) {
+                    return;
+                }
+                // Once, so that the key can still be pasted on purpose.
+                if self.taken.take_if(|key| *key == s.trim()).is_some() {
+                    return self.notice(tr("This key is already saved, so it was not pasted here.", "Этот ключ уже сохранён, поэтому сюда он не вставлен."));
+                }
                 match &mut self.overlay {
-                    Overlay::Login(f) => f.fields[f.focus].value.push_str(line),
+                    Overlay::Login(f) => {
+                        f.edited();
+                        f.fields[f.focus].value.push_str(line);
+                    }
                     Overlay::SignIn(f) => f.pasted.push_str(line),
                     Overlay::Picker(p) => {
                         p.filter.push_str(line);
@@ -1256,12 +1344,7 @@ impl App {
                     Overlay::Login(f)
                 }
                 KeyCode::Char('o') if ctrl => {
-                    if let Some(page) = signin::key_page(&f.provider) {
-                        f.message = Some(match signin::open_in_browser(page) {
-                            Ok(()) => page.into(),
-                            Err(_) => format!("⚠ {page}"),
-                        });
-                    }
+                    f.open_page();
                     Overlay::Login(f)
                 }
                 KeyCode::Char('t') if ctrl => {
@@ -1269,21 +1352,17 @@ impl App {
                     f.message = Some("Testing…".into());
                     Overlay::Login(f)
                 }
-                KeyCode::Enter => match self.save_login(&f) {
-                    Ok(msg) => {
-                        self.notice(msg);
-                        Overlay::None
-                    }
-                    Err(e) => {
-                        f.message = Some(format!("✗ {e}"));
-                        Overlay::Login(f)
-                    }
-                },
+                KeyCode::Enter => {
+                    self.finish_login(f);
+                    return;
+                }
                 KeyCode::Backspace => {
+                    f.edited();
                     f.fields[f.focus].value.pop();
                     Overlay::Login(f)
                 }
                 KeyCode::Char(c) if !ctrl => {
+                    f.edited();
                     f.fields[f.focus].value.push(c);
                     Overlay::Login(f)
                 }
@@ -1297,8 +1376,7 @@ impl App {
                     }
                     KeyCode::Char('k') if ctrl => {
                         self.stop_sign_in();
-                        self.overlay = Overlay::Login(self.login_form(signin::PROVIDER));
-                        return;
+                        return self.start_login(signin::PROVIDER);
                     }
                     KeyCode::Char('y') if ctrl => {
                         f.message = Some(match clip::copy(&f.link) {
@@ -1451,7 +1529,7 @@ impl App {
                 if self.cfg.provider_entry(&it.key).is_some_and(|e| signin::offered(&it.key, e)) {
                     return self.start_sign_in().await;
                 }
-                self.overlay = Overlay::Login(self.login_form(&it.key));
+                self.start_login(&it.key);
             }
             PickKind::Rewind => {
                 let idx: usize = it.key.parse().unwrap_or(0);
@@ -1557,12 +1635,133 @@ impl App {
         if signin::adopt(&mut cfg) {
             self.apply_model(&cfg.provider, &cfg.model, true);
         }
+        self.renew_keys();
         if waited {
             self.open_models(PickKind::Model);
             if let Overlay::Picker(p) = &mut self.overlay {
                 p.hint = "type free for models that cost nothing · enter apply · esc close".into();
             }
         }
+    }
+
+    /// Takes up the saved keys. The next turn goes out with them.
+    fn renew_keys(&mut self) {
+        if let Ok(provider) = make_provider(&self.cfg, &self.status.provider) {
+            self.provider = provider;
+        }
+        self.fallback = make_fallback(&self.cfg);
+    }
+
+    /// Shows the form for a key, and the page that hands it out in the browser.
+    fn start_login(&mut self, provider: &str) {
+        let mut form = self.login_form(provider);
+        if form.page.is_some() {
+            if self.has_key(provider) {
+                form.message = Some(tr("Already connected. ctrl+o opens the page with your keys if you need another one.", "Уже подключено. Если нужен другой ключ, ctrl+o откроет страницу с ключами.").into());
+            } else if !signin::is_remote() {
+                form.open_page();
+            }
+        }
+        self.overlay = Overlay::Login(form);
+    }
+
+    fn has_key(&self, provider: &str) -> bool {
+        self.cfg.provider_entry(provider).is_some_and(|e| Secrets::get(provider, Some(e)).is_some())
+    }
+
+    /// Checks a key that the user copied or pasted, to connect if it works.
+    /// Returns whether `text` is one.
+    fn take_key(&mut self, text: &str) -> bool {
+        let key = text.trim();
+        // The form checks the key once it is back.
+        if let Some((f, _)) = &mut self.login_aside
+            && f.page.is_some()
+            && signin::is_key(&f.provider, key)
+        {
+            f.fields[0].value = key.into();
+            f.checking = true;
+            self.notice(tr("Got the key. nyxar checks it once you answer the question.", "Ключ получен. nyxar проверит его, когда ты ответишь на вопрос."));
+            return true;
+        }
+        let Overlay::Login(f) = &mut self.overlay else { return false };
+        if f.page.is_none() || !signin::is_key(&f.provider, key) {
+            return false;
+        }
+        // The key that was just copied gets pasted too.
+        if f.checking && f.fields[0].value == key {
+            return true;
+        }
+        f.fields[0].value = key.into();
+        f.message = Some(tr("Got the key, checking it…", "Ключ получен, проверяю…").into());
+        f.checking = true;
+        let (provider, key, tx) = (f.provider.clone(), key.to_string(), self.ui_tx.clone());
+        let check = try_key(self.cfg.clone(), provider.clone(), key.clone());
+        // Tests say themselves how it went.
+        if !cfg!(test) {
+            tokio::spawn(async move {
+                let result = check.await.map(|_| ());
+                let _ = tx.send(UiMsg::KeyChecked { provider, key, result });
+            });
+        }
+        true
+    }
+
+    fn key_checked(&mut self, provider: &str, key: &str, result: Result<(), String>) {
+        // The window may be closed by now, or hold something else.
+        let Overlay::Login(f) = &mut self.overlay else { return };
+        if !f.checking || f.provider != provider || f.fields[0].value != key {
+            return;
+        }
+        f.checking = false;
+        // A limit or an empty balance is no fault of the key.
+        let limit = match result {
+            Ok(()) => None,
+            Err(e) if e.starts_with('⚠') => Some(e),
+            Err(e) => {
+                f.message = Some(e);
+                return;
+            }
+        };
+        let Overlay::Login(f) = std::mem::replace(&mut self.overlay, Overlay::None) else { return };
+        if !self.finish_login(f) {
+            return;
+        }
+        self.taken = Some(key.into());
+        if let Some(e) = limit {
+            let why = e.split_once("Test failed: ").map_or(e.as_str(), |(_, why)| why);
+            self.warn(format!("{}: {why}", tr("The key is saved, but the provider does not answer with it yet", "Ключ сохранён, но провайдер по нему пока не отвечает")));
+        }
+    }
+
+    /// Saves what is in the form, or shows it again with the reason why not.
+    fn finish_login(&mut self, mut f: LoginForm) -> bool {
+        match self.save_login(&f) {
+            Ok(msg) => {
+                self.success(msg);
+                true
+            }
+            Err(e) => {
+                f.message = Some(format!("✗ {e}"));
+                self.overlay = Overlay::Login(f);
+                false
+            }
+        }
+    }
+
+    /// Shows the form for a key again once the question of the agent that took
+    /// its place is answered. A key copied meanwhile counts too.
+    fn login_again(&mut self) -> bool {
+        if !matches!(self.overlay, Overlay::None) {
+            return false;
+        }
+        let Some((mut form, seen)) = self.login_aside.take() else { return false };
+        let unchecked = std::mem::take(&mut form.checking).then(|| form.fields[0].value.clone());
+        self.overlay = Overlay::Login(form);
+        self.clip_seen = seen;
+        if let Some(key) = unchecked {
+            self.take_key(&key);
+        }
+        true
     }
 
     fn login_form(&self, provider: &str) -> LoginForm {
@@ -1579,23 +1778,30 @@ impl App {
                 focus: 0,
                 message: Some("OpenAI-compatible /chat/completions. The key may be empty.".into()),
                 custom: true,
+                page: None,
+                watching: false,
+                checking: false,
             };
         }
         let entry = self.cfg.provider_entry(provider);
         let label = entry.map(|e| e.label.clone()).unwrap_or_else(|| provider.into());
+        let page = entry.and_then(|e| signin::key_page(provider, e));
         let hint = match provider {
-            "anthropic" => "ctrl+o opens the page with your keys. After `ant auth login` this may stay empty.",
-            "ollama" | "lmstudio" => "Local servers need no key. Press enter to use it.",
-            id if signin::key_page(id).is_some() => "ctrl+o opens the page with your keys. Copy one, paste it here and press enter.",
-            _ => "Paste the key and press enter.",
+            "ollama" | "lmstudio" => Some("Local servers need no key. Press enter to use it."),
+            // The window says what to do on the page.
+            _ if page.is_some() => None,
+            _ => Some("Paste the key and press enter."),
         };
         LoginForm {
             provider: provider.into(),
             title: label,
             fields: vec![Field { label: "API key".into(), value: String::new(), masked: true }],
             focus: 0,
-            message: Some(hint.into()),
+            message: hint.map(Into::into),
             custom: false,
+            page,
+            watching: false,
+            checking: false,
         }
     }
 
@@ -1635,7 +1841,7 @@ impl App {
         } else {
             let key = f.fields[0].value.trim();
             let optional = self.cfg.provider_entry(&f.provider).is_some_and(|e| e.key_optional);
-            if key.is_empty() && !optional && f.provider != "anthropic" {
+            if key.is_empty() && !optional && f.provider != "anthropic" && !self.has_key(&f.provider) {
                 bail!("Paste an API key first");
             }
             if !key.is_empty() {
@@ -1655,48 +1861,24 @@ impl App {
             } else {
                 self.cfg.model.clone()
             };
-            self.apply_model(&id, &model, id != self.status.provider);
+            // For a new key alone nobody has to wait until the turn ends.
+            if self.running.is_none() || id != self.status.provider || model != self.status.model {
+                self.apply_model(&id, &model, id != self.status.provider);
+            }
             if id != "anthropic" && model == self.cfg.model && !f.custom {
                 self.notice("Pick a model for this provider with /model.");
             }
         }
+        self.renew_keys();
         Ok(format!("{} connected.", self.cfg.provider_entry(&id).map(|e| e.label.clone()).unwrap_or(id)))
     }
 
     fn test_login(&self, f: &LoginForm) {
         let tx = self.ui_tx.clone();
-        let mut cfg = self.cfg.clone();
-        let id = f.provider.clone();
         let typed = f.fields.iter().find(|x| x.masked).map(|x| x.value.trim().to_string()).unwrap_or_default();
+        let test = try_key(self.cfg.clone(), f.provider.clone(), typed);
         tokio::spawn(async move {
-            let msg = async {
-                let entry = if id == "__custom" {
-                    bail!("Save the endpoint first, then test it from the list.")
-                } else {
-                    cfg.providers.remove(&id).ok_or_else(|| anyhow!("unknown provider"))?
-                };
-                let key = if typed.is_empty() { Secrets::get(&id, Some(&entry)).map(|k| k.0) } else { Some(typed) };
-                let p = build_provider(&id, &entry, key)?;
-                if entry.kind == ProviderKind::Anthropic {
-                    let req = ChatRequest {
-                        model: "claude-haiku-5-5".into(),
-                        system: String::new(),
-                        messages: vec![user_text("Reply with OK.")],
-                        tools: vec![],
-                        max_tokens: 1024,
-                        effort: "low".into(),
-                        temperature: None,
-                    };
-                    let quiet = mpsc::unbounded_channel().0;
-                    p.send(&req, &quiet).await?;
-                    Ok::<String, anyhow::Error>("✓ Connection works.".into())
-                } else {
-                    let n = tokio::time::timeout(std::time::Duration::from_secs(15), p.list_models()).await??.len();
-                    Ok(format!("✓ Connection works: {n} models available."))
-                }
-            }
-            .await
-            .unwrap_or_else(|e| format!("{} Test failed: {e}", if is_limit(&e.to_string()) { "⚠" } else { "✗" }));
+            let (Ok(msg) | Err(msg)) = test.await;
             let _ = tx.send(UiMsg::LoginTest(msg));
         });
     }
@@ -2431,8 +2613,13 @@ impl App {
         let hooks = self.cfg.hooks.clone();
         let temperature = self.cfg.temperature;
         let fallback = self.fallback.clone();
+        let (provider, provider_id) = (self.provider.clone(), self.status.provider.clone());
         self.running = Some(tokio::spawn(async move {
             let mut a = agent.lock().await;
+            // Its key may have changed during the turn before.
+            if a.provider_id == provider_id {
+                a.provider = provider;
+            }
             a.effort = effort;
             a.allow_commands = allow;
             a.allow_folders = folders;
@@ -2488,11 +2675,17 @@ impl App {
                     let _ = self.store.set_title(id, &title);
                 }
             }
+            UiMsg::LoginTest(m) if self.login_aside.is_some() => {
+                if let Some((f, _)) = &mut self.login_aside {
+                    f.message = Some(m);
+                }
+            }
             UiMsg::LoginTest(m) => match &mut self.overlay {
                 Overlay::Login(f) => f.message = Some(m),
                 Overlay::Picker(p) if p.kind == PickKind::Provider => p.hint = m,
                 _ => self.notice(m),
             },
+            UiMsg::KeyChecked { provider, key, result } => self.key_checked(&provider, &key, result),
             UiMsg::SignedIn(key) => self.signed_in(&key),
             UiMsg::SignInProblem(e) => match &mut self.overlay {
                 Overlay::SignIn(f) => f.message = Some(format!("✗ {e}")),
@@ -2591,7 +2784,10 @@ impl App {
             }
             AgentEvent::Permission(req) => {
                 self.bell();
-                self.overlay = Overlay::Permission(PermissionPrompt { req, sel: 0, note: None, scroll: 0 });
+                let prompt = Overlay::Permission(PermissionPrompt { req, sel: 0, note: None, scroll: 0 });
+                if let Overlay::Login(form) = std::mem::replace(&mut self.overlay, prompt) {
+                    self.login_aside = Some((form, self.clip_seen));
+                }
             }
             AgentEvent::Message(m) => self.persist(&m),
             AgentEvent::HistoryReplaced(ms) => {
@@ -3177,6 +3373,195 @@ mod tests {
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(task.is_finished() && matches!(app.overlay, Overlay::Picker(_)));
+    }
+
+    /// Keys go to memory from here on, not to the keychain of this computer.
+    fn mock_keychain() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // The first use of the keychain picks the real one, so it comes first.
+            let _ = Secrets::get("nyxar-test", None);
+            keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        });
+    }
+
+    /// The form as it is once the page with the keys is open.
+    fn key_form(app: &mut App, provider: &str) {
+        let mut form = app.login_form(provider);
+        form.open_page();
+        assert!(form.watching && form.page.is_some());
+        app.overlay = Overlay::Login(form);
+    }
+
+    fn form(app: &App) -> &LoginForm {
+        let Overlay::Login(f) = &app.overlay else { panic!("no form") };
+        f
+    }
+
+    #[tokio::test]
+    async fn a_copied_key_connects_by_itself() {
+        mock_keychain();
+        let mut app = test_app();
+        let key = format!("sk-ant-api03-{}", "a1B2".repeat(20));
+        // Without the window nothing on the clipboard is of interest.
+        assert!(!app.take_key(&key));
+        key_form(&mut app, "anthropic");
+        assert!(!app.take_key("some text") && !app.take_key("sk-or-v1-0123456789012345678901234567890"));
+        assert!(app.take_key(&format!(" {key}\n")));
+        // Pasting what was just taken does not double it.
+        app.on_event(Event::Paste(key.clone())).await;
+        assert!(form(&app).fields[0].value == key && form(&app).checking);
+
+        app.key_checked("anthropic", &key, Err("✗ Test failed: invalid x-api-key".into()));
+        let f = form(&app);
+        assert!(!f.checking && f.message.as_deref().unwrap().contains("invalid") && f.fields[0].value == key);
+
+        // The same key again is another try.
+        assert!(app.take_key(&key) && form(&app).checking);
+        app.key_checked("anthropic", &key, Ok(()));
+        assert!(matches!(app.overlay, Overlay::None));
+        assert!(matches!(app.entries.last(), Some(Entry::Success(s)) if s == "Anthropic connected."));
+        assert_eq!(Secrets::get("anthropic", None).unwrap().0, key);
+
+        // An account without money has a good key all the same.
+        let other = key.replace("a1B2", "c3D4");
+        key_form(&mut app, "anthropic");
+        assert!(app.take_key(&other));
+        app.key_checked("anthropic", &other, Err("⚠ Test failed: credit balance is too low".into()));
+        assert!(matches!(app.overlay, Overlay::None) && matches!(app.entries.last(), Some(Entry::Warning(s)) if s.contains("credit")));
+        assert_eq!(Secrets::get("anthropic", None).unwrap().0, other);
+    }
+
+    #[tokio::test]
+    async fn a_key_is_not_saved_once_the_user_moved_on() {
+        let mut app = test_app();
+        let key = format!("AIzaSy{}", "a1B2".repeat(9));
+        key_form(&mut app, "gemini");
+        app.on_event(Event::Paste(key.clone())).await;
+        assert!(form(&app).checking);
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE).await;
+        assert!(!form(&app).checking && form(&app).message.is_none());
+        app.key_checked("gemini", &key, Ok(()));
+        assert_eq!(form(&app).fields[0].value.len(), key.len() - 1);
+
+        app.take_key(&key);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        app.key_checked("gemini", &key, Ok(()));
+        assert!(matches!(app.overlay, Overlay::Picker(_)));
+
+        // At another address the name of the provider says nothing about its keys.
+        app.cfg.providers.get_mut("gemini").unwrap().base_url = "http://localhost:9/v1".into();
+        app.overlay = Overlay::Login(app.login_form("gemini"));
+        assert!(form(&app).page.is_none() && !app.take_key(&key));
+    }
+
+    #[tokio::test]
+    async fn a_key_that_was_just_saved_stays_out_of_the_prompt() {
+        mock_keychain();
+        let mut app = test_app();
+        let key = format!("AIzaSy{}", "e5F6".repeat(9));
+        key_form(&mut app, "gemini");
+        app.take_key(&key);
+        app.key_checked("gemini", &key, Ok(()));
+        assert!(matches!(app.overlay, Overlay::None));
+        app.on_event(Event::Paste(format!("{key}\n"))).await;
+        assert!(app.input.text().is_empty());
+        // The second time it is on purpose.
+        app.on_event(Event::Paste(key.clone())).await;
+        assert_eq!(app.input.text(), key);
+    }
+
+    #[tokio::test]
+    async fn the_form_comes_back_after_a_question_of_the_agent() {
+        let mut app = test_app();
+        let key = format!("AIzaSy{}", "a1B2".repeat(9));
+        key_form(&mut app, "gemini");
+        app.take_key(&key);
+        app.clip_seen = Some(1);
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        let req = PermissionRequest { who: None, tool: "bash".into(), summary: "rm".into(), detail: "rm x".into(), outside: None, reply };
+        app.on_agent(AgentEvent::Permission(req));
+        // What the check says meanwhile is not lost: the key is checked again.
+        app.key_checked("gemini", &key, Ok(()));
+        app.clip_seen = Some(2);
+        assert!(!app.login_again() && matches!(app.overlay, Overlay::Permission(_)));
+        // A key pasted now belongs to the form, not to the prompt.
+        let key = key.replace("a1B2", "g7H8");
+        app.on_event(Event::Paste(key.clone())).await;
+        assert!(app.input.text().is_empty());
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        assert!(app.login_again() && app.clip_seen == Some(1));
+        assert!(form(&app).watching && form(&app).checking && form(&app).fields[0].value == key);
+        assert!(!app.login_again());
+    }
+
+    #[tokio::test]
+    async fn a_new_key_reaches_the_next_turn() {
+        mock_keychain();
+        let mut app = test_app();
+        app.running = Some(tokio::spawn(async {}));
+        let old = app.provider.clone();
+        let busy = app.agent.clone().lock_owned().await;
+        app.overlay = Overlay::Login(app.login_form("ollama"));
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert!(!std::sync::Arc::ptr_eq(&old, &app.provider));
+        // The sign-in in the browser renews it too, and the fallback along with it.
+        let old = app.provider.clone();
+        app.cfg.fallback_provider = Some("openrouter".into());
+        app.cfg.fallback_model = Some("openrouter/free".into());
+        app.signed_in("sk-or-v1-made-up");
+        assert!(!std::sync::Arc::ptr_eq(&old, &app.provider) && app.fallback.is_some());
+        drop(busy);
+        app.spawn_turn(|_, _| Box::pin(async {}));
+        app.running.take().unwrap().await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(&app.agent.lock().await.provider, &app.provider));
+    }
+
+    #[tokio::test]
+    async fn a_low_terminal_keeps_the_field_and_the_message() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = test_app();
+        key_form(&mut app, "anthropic");
+        let Overlay::Login(f) = &mut app.overlay else { unreachable!() };
+        (f.fields[0].value, f.message) = ("sk-ant-api03-wxyz".into(), Some("✗ Test failed: 401".into()));
+        let mut screen = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        screen.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let shown: String = screen.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(shown.contains("wxyz") && shown.contains("Test failed") && shown.contains("esc back"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn a_made_up_openrouter_key_fails_the_check() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Like the real one: the models are open to all, the key is not.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut entry = nyxar_config::builtin_providers()["openrouter"].clone();
+        entry.base_url = format!("http://{}/v1", server.local_addr().unwrap());
+        let asked = tokio::spawn(async move {
+            let (mut c, _) = server.accept().await.unwrap();
+            let mut buf = vec![0; 4096];
+            let n = c.read(&mut buf).await.unwrap();
+            c.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        let e = signin::check_key(&entry, "sk-or-v1-made-up").await.unwrap_err().to_string();
+        assert!(e.contains("401"), "{e}");
+        let asked = asked.await.unwrap();
+        assert!(asked.starts_with("get /v1/key ") && asked.contains("authorization: bearer sk-or-v1-made-up"), "{asked}");
+    }
+
+    #[tokio::test]
+    async fn the_form_shows_the_page_and_all_of_its_text() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = test_app();
+        key_form(&mut app, "anthropic");
+        let mut screen = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        screen.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let shown: String = screen.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        for part in ["https://platform.claude.com/keys/api-keys", "OpenRouter", "ctrl+o", "back"] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(!shown.contains("ant auth"));
     }
 
     #[tokio::test]

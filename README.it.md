@@ -39,7 +39,7 @@ nyxar legge e modifica i file, esegue comandi, cerca nel progetto e chiede il pe
 - **Dettatura.** Tieni premuto `f4` e parla: le parole compaiono subito nel campo di testo. Funziona con TinyASR di Telegram, in 75 lingue; la voce viene riconosciuta sul tuo computer e non esce da lì. La lingua della voce si sceglie a parte da quella dell'interfaccia.
 - **Più modelli su un solo compito.** `/team aggiungi l'esportazione in CSV con i test`: il modello principale divide il lavoro, gli altri svolgono le loro parti nello stesso momento, poi lui controlla il risultato e mette tutto insieme. Con `/team` senza compito scegli chi aiuta; i modelli possono essere di fornitori diversi. Vedi cosa fa ciascuno e quanto costa. Due modelli non modificano mai lo stesso file insieme, e `/rewind` annulla il lavoro di tutta la squadra.
 - **Accesso con un account.** `/login` apre il browser, accedi a OpenRouter e nyxar ottiene l'accesso da solo. Non c'è nessuna chiave da copiare. Un solo account comprende Claude, GPT, Gemini e modelli gratuiti.
-- **Chiavi nell'archivio del sistema.** Per gli altri fornitori, `/login` apre la pagina delle chiavi con `ctrl+o` e salva la chiave in Windows Credential Manager, macOS Keychain o Secret Service, non in un file.
+- **Chiavi nell'archivio del sistema.** Per usare direttamente Claude, GPT e Gemini, `/login` apre nel browser la pagina delle chiavi. Crea lì una chiave e copiala: nyxar la verifica e si collega. Su Windows si accorge da solo della chiave copiata, su macOS e Linux la incolli tu. La chiave resta in Windows Credential Manager, macOS Keychain o Secret Service, non in un file.
 - **Permessi sotto controllo.** Modalità ask, auto-edit, plan e bypass. Prima dell'avvio vedi il comando per intero; se è lungo, lo scorri con `pgup` e `pgdn`. Puoi consentire una volta, consentire per la sessione, oppure rifiutare e spiegare cosa fare invece. Per ogni file fuori dalla cartella del progetto nyxar chiede a parte, anche solo per leggerlo.
 - **Cronologia e ritorno.** Le sessioni restano sul tuo disco, in SQLite. Ci sono `/resume` con la ricerca, il fork e `nyxar -c`. `/rewind` riporta file e conversazione a qualsiasi richiesta.
 - **Soldi e contesto sempre visibili.** Token e costo si contano in tempo reale. Ci sono un limite di spesa, l'indicatore del contesto e la compattazione automatica.
@@ -120,7 +120,7 @@ nyxar update                            # aggiorna all'ultima versione
 
 Il modo più semplice per iniziare: `/login`, «OpenRouter», accesso dal browser. nyxar attiva subito i modelli gratuiti; un altro si sceglie in `/model`. I modelli a pagamento scalano il credito di OpenRouter. Se nyxar gira su un server via SSH, apri il link sul tuo computer e incolla il codice di quella pagina.
 
-Per usare Claude direttamente serve una chiave API della Claude Console, l'accesso con `ant auth login` o la variabile `ANTHROPIC_API_KEY`. Non si può accedere con un abbonamento Claude Pro o Max: Anthropic non lo permette ai programmi di terze parti.
+Per usare Claude direttamente serve una chiave API della Claude Console: `/login`, «Anthropic», e la pagina per crearla si apre nel browser. Non c'è altro da installare. Vanno bene anche la variabile `ANTHROPIC_API_KEY` e un accesso già fatto con `ant auth login`. Non si può accedere con un abbonamento Claude Pro o Max: Anthropic non lo permette ai programmi di terze parti.
 
 <p align="center">
   <img src="assets/screenshot-signin.svg" alt="Accesso a OpenRouter dal browser" width="820">

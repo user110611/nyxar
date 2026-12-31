@@ -1088,14 +1088,24 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
 fn draw_login(f: &mut Frame, app: &App, area: Rect) {
     let Overlay::Login(form) = &app.overlay else { return };
     let th = app.theme;
-    let h = (form.fields.len() * 3 + 8) as u16;
-    let r = centered(area, 72, h);
-    f.render_widget(Clear, r);
-    let block = panel(app, &form.title);
-    let inner = block.inner(r);
-    f.render_widget(block, r);
-    let iw = inner.width as usize;
-    let mut lines = vec![Line::raw("")];
+    let iw = area.width.min(76).saturating_sub(4) as usize;
+    let mut lines = Vec::new();
+    let mut help = Vec::new();
+    if let Some(page) = form.page {
+        let what = match (form.watching, crate::clip::change_count().is_some()) {
+            (true, true) => tr("The page with your keys is open in the browser. Create a key there and copy it. nyxar notices it, checks it and connects by itself.", "Страница с ключами открыта в браузере. Создай там ключ и скопируй его. nyxar сам заметит ключ, проверит и подключится."),
+            (true, false) => tr("The page with your keys is open in the browser. Create a key there, copy it and paste it here. nyxar checks it and connects.", "Страница с ключами открыта в браузере. Создай там ключ, скопируй и вставь сюда. nyxar проверит его и подключится."),
+            _ => tr("Create a key on this page and paste it here. nyxar checks it and connects.", "Создай ключ на этой странице и вставь сюда. nyxar проверит его и подключится."),
+        };
+        let mut about = wrap_plain(what, th.text(), iw, vec![], vec![]);
+        about.extend([Line::from(Span::styled(page, th.dim())), Line::raw("")]);
+        help.push(about);
+        if form.provider != crate::signin::PROVIDER {
+            let mut other = wrap_plain(tr("Rather not deal with keys? Press esc and choose OpenRouter: you sign in with an account, and it has Claude, GPT and Gemini.", "Не хочешь возиться с ключами? Нажми esc и выбери OpenRouter: там вход по аккаунту, и есть Claude, GPT и Gemini."), th.dim(), iw, vec![], vec![]);
+            other.push(Line::raw(""));
+            help.push(other);
+        }
+    }
     for (i, fld) in form.fields.iter().enumerate() {
         let focus = i == form.focus;
         lines.push(Line::from(Span::styled(fld.label.clone(), if focus { th.bold() } else { th.dim() })));
@@ -1115,8 +1125,17 @@ fn draw_login(f: &mut Frame, app: &App, area: Rect) {
         lines.extend(wrap_plain(&msg(m), th.marked(m).unwrap_or(th.dim()), iw, vec![], vec![]));
     }
     lines.push(Line::from(Span::styled(t("Stored in the system keychain, never in plain text"), th.faint())));
-    lines.push(Line::from(Span::styled(tr("enter save · ctrl+t test · tab next field · esc back", "enter сохранить · ctrl+t проверить · tab следующее поле · esc назад"), th.faint())));
-    f.render_widget(Paragraph::new(lines), inner);
+    let keys = if form.page.is_some() {
+        tr("ctrl+o open the page · enter save · ctrl+t test · esc back", "ctrl+o открыть страницу · enter сохранить · ctrl+t проверить · esc назад")
+    } else {
+        tr("enter save · ctrl+t test · tab next field · esc back", "enter сохранить · ctrl+t проверить · tab следующее поле · esc назад")
+    };
+    lines.extend(wrap_plain(keys, th.faint(), iw, vec![], vec![]));
+    // In a low terminal the field and what became of the key matter more.
+    let room = (area.height as usize).saturating_sub(5);
+    while lines.len() + help.iter().map(Vec::len).sum::<usize>() > room && help.pop().is_some() {}
+    let lines = std::iter::once(Line::raw("")).chain(help.into_iter().flatten()).chain(lines).collect();
+    draw_window(f, app, area, &form.title, 76, lines);
 }
 
 fn draw_sign_in(f: &mut Frame, app: &App, area: Rect) {

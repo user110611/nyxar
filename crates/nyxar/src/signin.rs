@@ -2,8 +2,9 @@
 //!
 //! OpenRouter lets any program do this: OAuth with PKCE. The browser comes back
 //! to a port on this computer with a code, and the code is worth a key of the
-//! user's own account. No other provider in the list allows it to programs
-//! like nyxar, so the rest take a key, and `key_page` says where to get one.
+//! user's own account. No other provider in the list gives that to a program
+//! without a server of its own, so the rest take a key: `key_page` says where
+//! to get one, and `is_key` knows it when the user has copied it.
 
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ pub const PROVIDER: &str = "openrouter";
 /// What a new account can use at once: a router to models that cost nothing.
 pub const FIRST_MODEL: &str = "openrouter/free";
 const SITE: &str = "https://openrouter.ai";
+/// Stands in the middle of the keys of OpenAI.
+const OPENAI_MARK: &str = "T3BlbkFJ";
 /// A code is good for ten minutes, and nobody needs longer to sign in.
 const PATIENCE: Duration = Duration::from_secs(600);
 
@@ -35,15 +38,46 @@ pub fn offered(id: &str, entry: &ProviderEntry) -> bool {
     id == PROVIDER && entry.base_url.starts_with("https://openrouter.ai/")
 }
 
-/// Where a provider hands out its keys.
-pub fn key_page(id: &str) -> Option<&'static str> {
-    Some(match id {
+/// Where a provider hands out its keys. One that was pointed at another server
+/// takes other keys.
+pub fn key_page(id: &str, entry: &ProviderEntry) -> Option<&'static str> {
+    let page = match id {
         "anthropic" => "https://platform.claude.com/keys/api-keys",
         "openai" => "https://platform.openai.com/api-keys",
         "gemini" => "https://aistudio.google.com/apikey",
         PROVIDER => "https://openrouter.ai/settings/keys",
         _ => return None,
-    })
+    };
+    let plain = |url: &str| url.trim_end_matches('/').to_string();
+    nyxar_config::builtin_providers().get(id).filter(|b| plain(&b.base_url) == plain(&entry.base_url)).map(|_| page)
+}
+
+/// Whether `text` is a whole key from the key page of this provider, and one
+/// that can call its models.
+pub fn is_key(id: &str, text: &str) -> bool {
+    let (starts, others): (&[&str], &[&str]) = match id {
+        "anthropic" => (&["sk-ant-api"], &[]),
+        // Many services have keys with a plain `sk-`. The mark in the middle
+        // tells those of OpenAI, so that no other key is sent there.
+        "openai" if text.contains(OPENAI_MARK) => (&["sk-"], &["sk-ant-", "sk-or-", "sk-admin-"]),
+        "openai" => (&["sk-proj-", "sk-svcacct-"], &[]),
+        "gemini" => (&["AIza", "AQ."], &[]),
+        PROVIDER => (&["sk-or-"], &[]),
+        _ => return false,
+    };
+    let starts_with = |list: &[&str]| list.iter().any(|p| text.starts_with(p));
+    (30..=400).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && starts_with(starts) && !starts_with(others)
+}
+
+/// Asks OpenRouter about a key. The list of models there is open to everyone,
+/// so it says nothing about the key.
+pub async fn check_key(entry: &ProviderEntry, key: &str) -> Result<()> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let resp = client.get(format!("{}/key", entry.base_url.trim_end_matches('/'))).bearer_auth(key).send().await?;
+    if !resp.status().is_success() {
+        bail!("{} returned {}", entry.label, resp.status());
+    }
+    Ok(())
 }
 
 /// Whether the browser is on another computer, because this is a remote shell.
@@ -369,7 +403,25 @@ mod tests {
         let with: Vec<_> = all.iter().filter(|(id, e)| offered(id, e)).map(|(id, _)| id.clone()).collect();
         assert_eq!(with, [PROVIDER]);
         let entry = all.get_mut(PROVIDER).unwrap();
+        assert!(key_page(PROVIDER, entry).is_some());
         entry.base_url = "https://openrouter.ai.example.com/v1".into();
-        assert!(!offered(PROVIDER, entry));
+        assert!(!offered(PROVIDER, entry) && key_page(PROVIDER, entry).is_none());
+    }
+
+    #[test]
+    fn a_copied_key_is_told_from_other_text() {
+        let tail = "Ab1-_".repeat(8);
+        for (id, start) in [("anthropic", "sk-ant-api03-"), ("openai", "sk-proj-"), ("gemini", "AIzaSy"), ("gemini", "AQ."), (PROVIDER, "sk-or-v1-")] {
+            let key = format!("{start}{tail}");
+            assert!(is_key(id, &key), "{id} {key}");
+            assert!(!is_key(id, &format!("{key} and more")) && !is_key(id, start) && !is_key("ollama", &key));
+        }
+        // Keys of others, and those that cannot call a model.
+        for (id, start) in [("openai", "sk-ant-api03-"), ("openai", "sk-or-v1-"), ("openai", "sk-"), ("anthropic", "sk-ant-admin01-"), ("anthropic", "sk-ant-oat01-"), ("anthropic", "sk-")] {
+            assert!(!is_key(id, &format!("{start}{tail}")), "{id} {start}");
+        }
+        // The mark tells an old key of OpenAI, but not one for administration.
+        let marked = |start: &str| format!("{start}{OPENAI_MARK}{tail}");
+        assert!(is_key("openai", &marked("sk-")) && !is_key("openai", &marked("sk-admin-")));
     }
 }
