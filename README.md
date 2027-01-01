@@ -37,6 +37,7 @@ nyxar reads and edits files, runs commands, searches your project, and asks befo
 - **Yux.** The bat sits next to the prompt and shows what nyxar is doing: thinking, working, waiting for permission, celebrating or worn out by rate limits. Yux scans files with its eyes, types edits with its wings, dances after a long job and chases a firefly when bored. Stop typing for a while and it falls asleep upside down. At New Year it puts on a hat. Pet it with the mouse or `/yux`, turn it off in `f2`.
 - **Any model.** Claude (official SDK, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, local Ollama and LM Studio, or your own endpoint. Switch model and provider on the fly with `/model`.
 - **Voice input.** Hold `f4` and speak: the words appear in the prompt right away. It runs TinyASR by Telegram, 75 languages, and the speech is recognized on your computer and never leaves it. The speech language is set separately from the interface language.
+- **Web search.** The model looks up fresh versions, documentation and errors by itself and answers with links. It works with any model, local ones too. [How it works and what it costs](#web-search).
 - **Several models on one task.** `/team add a CSV export with tests`: the main model splits the work, the others do their parts at the same time, and it checks the result and puts everything together. `/team` without a task picks who helps; the models can come from different providers. You see what each one is doing and what it costs. Two models never edit the same file at once, and `/rewind` undoes the work of the whole team.
 - **Sign in with an account.** `/login` opens the browser, you sign in, and nyxar gets access by itself. There is no key to copy. An OpenRouter account covers Claude, GPT, Gemini and free models. With a ChatGPT account, GPT runs on your Plus or Pro plan.
 - **Keys in the system keychain.** For Claude, GPT and Gemini directly, `/login` opens the page with the keys in the browser. Create a key there and copy it: nyxar checks it and connects. On Windows it notices the copied key by itself, on macOS and Linux you paste it. The key is stored in Windows Credential Manager, macOS Keychain or Secret Service, not in a file.
@@ -140,6 +141,22 @@ Hold `f4`, say what needs to be done, and let go. After a short press, recording
 On the first press nyxar offers to download the model for your language, 30–40 MB from huggingface.co. After that, recognition needs no internet. The language is set in `/voice` or `f2`, and so is the key. On Linux, recording needs one of these programs: `parec`, `arecord` or `rec`.
 
 Some terminals do not report that a key was released. There, recording goes on while the key repeats, or until the second press.
+
+## Web search
+
+Ask "which version of tokio is the newest?", and the model searches the web. Before a search nyxar asks for permission and shows the query and who gets it. The provider of your model does the searching, with the same key or account:
+
+| Provider | Price of a search, besides the tokens |
+|---|---|
+| Claude, OpenAI | 1 cent |
+| ChatGPT plan | no separate price, counts toward the plan |
+| OpenRouter | about 0.7 cents |
+| Gemini | 5,000 a month are free, then 1.4 cents; needs a key with billing |
+| DeepSeek, Z.ai | 0.075 cents, 1 cent |
+
+nyxar adds the price to the cost of the chat, except for Gemini searches beyond the free ones.
+
+All other models, including Ollama and LM Studio, search with [Exa](https://exa.ai): the query leaves your computer and goes there. It is free and needs no key, but the number of searches is limited. When they run out, nyxar searches with another provider you have connected: ChatGPT, Claude, OpenAI or OpenRouter. If there is none, put a free [Exa key](https://dashboard.exa.ai/mcp-key) into the `EXA_API_KEY` variable.
 
 ## Keys
 

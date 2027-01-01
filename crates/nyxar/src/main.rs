@@ -317,6 +317,7 @@ async fn headless(cfg: Config, store: Store, cwd: std::path::PathBuf, prompt: St
     agent.hooks = cfg.hooks.clone();
     agent.budget_usd = cfg.budget_usd;
     agent.temperature = cfg.temperature;
+    agent.searcher = Some(app::find_searcher(&cfg));
     nyxar_core::set_limits(&cfg.context_windows, &cfg.max_tokens);
     nyxar_core::set_prices(&cfg.prices, &cfg.cache_prices);
 

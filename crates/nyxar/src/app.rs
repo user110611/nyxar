@@ -327,6 +327,18 @@ fn make_fallback(cfg: &Config) -> Option<(SharedProvider, String)> {
     Some((provider, cfg.fallback_model.clone()?))
 }
 
+/// Looks for a connected provider that can search the web. The plan of ChatGPT
+/// comes first: a search costs nothing extra there.
+pub fn find_searcher(cfg: &Config) -> nyxar_core::FindSearcher {
+    let cfg = cfg.clone();
+    std::sync::Arc::new(move |active| {
+        [signin::CHATGPT, "anthropic", "openai", "openrouter"].iter().filter(|id| **id != active).find_map(|id| {
+            signin::key(id, cfg.provider_entry(id)?)?;
+            make_provider(&cfg, id).ok().filter(|p| p.can_search())
+        })
+    })
+}
+
 /// The models that work along with the active one, and why some of them cannot.
 pub fn make_team(cfg: &Config) -> (Vec<Mate>, Vec<String>) {
     let (mut mates, mut problems) = (Vec::new(), Vec::new());
@@ -446,7 +458,7 @@ fn tool_mood(tool: &str) -> Mood {
     match tool {
         "read_file" | "grep" | "glob" => Mood::Read,
         "write_file" | "edit_file" => Mood::Write,
-        "web_fetch" => Mood::Fetch,
+        "web_search" | "web_fetch" => Mood::Fetch,
         _ => Mood::Work,
     }
 }
@@ -510,6 +522,7 @@ pub fn display_name(tool: &str) -> String {
         "glob" => "Glob".into(),
         "grep" => "Search".into(),
         "bash" => "Bash".into(),
+        "web_search" => "Web search".into(),
         "web_fetch" => "Fetch".into(),
         "todo_write" => "Todos".into(),
         TEAM_TOOL => "Team".into(),
@@ -2696,6 +2709,7 @@ impl App {
         let hooks = self.cfg.hooks.clone();
         let temperature = self.cfg.temperature;
         let fallback = self.fallback.clone();
+        let searcher = find_searcher(&self.cfg);
         let (provider, provider_id) = (self.provider.clone(), self.status.provider.clone());
         self.running = Some(tokio::spawn(async move {
             let mut a = agent.lock().await;
@@ -2710,6 +2724,7 @@ impl App {
             a.hooks = hooks;
             a.temperature = temperature;
             a.fallback = fallback;
+            a.searcher = Some(searcher);
             a.dismiss_team();
             f(&mut a, atx).await;
         }));

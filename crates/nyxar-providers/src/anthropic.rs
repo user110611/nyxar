@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::catalog::anthropic_models;
-use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, StopReason, StreamEvent, Usage};
+use crate::search::try_models;
+use crate::{ChatRequest, ChatResponse, Found, ModelInfo, Provider, SearchRequest, StopReason, StreamEvent, Usage};
 
 /// Models that accept server-side refusal fallbacks.
 const FALLBACK_MODELS: &[&str] = &["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"];
@@ -132,9 +133,73 @@ impl Provider for AnthropicProvider {
         Ok(parse_message(&v))
     }
 
+    fn can_search(&self) -> bool {
+        true
+    }
+
+    async fn search(&self, req: &SearchRequest) -> Result<Found> {
+        try_models(Some("claude-haiku-5-5"), req, |model| self.search_with(model, req)).await
+    }
+
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
         Ok(anthropic_models(&self.id))
     }
+}
+
+impl AnthropicProvider {
+    async fn search_with(&self, model: String, req: &SearchRequest) -> Result<Found> {
+        // The newest models cannot be made to use a tool, only asked to.
+        let ask = format!("{}\n\nUse the web_search tool for this.", req.query);
+        let mut messages = vec![json!({"role": "user", "content": ask})];
+        let tool = json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 3});
+        let (mut content, mut usage, mut searches) = (Vec::new(), Usage::default(), 0);
+        let mut problem = None;
+        for _ in 0..3 {
+            let sent: Vec<BetaMessageParam> = messages.iter().cloned().map(BetaMessageParam::from_raw).collect();
+            let params = MessageCreateParams::new(model.clone(), sent, 8000).system(req.system.clone()).tools(vec![BetaToolUnion::from_raw(tool.clone())]);
+            let message = match self.client.beta().messages().create(params).await {
+                Ok(m) => m,
+                // The rounds before have their price.
+                Err(e) if !content.is_empty() => {
+                    problem = Some(e.to_string());
+                    break;
+                }
+                Err(e) => return Err(anyhow!("{e}")),
+            };
+            let v = serde_json::to_value(&message).context("reading the reply")?;
+            usage.add(&parse_message(&v).usage);
+            searches += v["usage"]["server_tool_use"]["web_search_requests"].as_u64().unwrap_or(0);
+            content.extend(v["content"].as_array().cloned().unwrap_or_default());
+            // A long search goes on with what there is so far.
+            if v["stop_reason"] != "pause_turn" {
+                break;
+            }
+            messages.push(json!({"role": "assistant", "content": v["content"]}));
+        }
+        let found = from_blocks(&content);
+        let problem = problem.or(found.problem.clone());
+        Ok(Found { model, usage, searches, fee: searches as f64 * 0.01, problem, ..found })
+    }
+}
+
+/// The answer and its sources. What the model said before its last search is
+/// not a part of it.
+fn from_blocks(content: &[Value]) -> Found {
+    let mut found = Found::default();
+    let is_result = |b: &Value| b["type"] == "web_search_tool_result";
+    let after = content.iter().rposition(is_result).map_or(0, |at| at + 1);
+    for block in content[after..].iter().filter(|b| b["type"] == "text") {
+        found.text += block["text"].as_str().unwrap_or_default();
+        for c in block["citations"].as_array().into_iter().flatten() {
+            found.add(&c["title"], &c["url"]);
+        }
+    }
+    for page in content.iter().filter(|b| is_result(b)).filter_map(|b| b["content"].as_array()).flatten() {
+        found.add(&page["title"], &page["url"]);
+    }
+    let error = content.iter().filter(|b| is_result(b)).find_map(|b| b["content"]["error_code"].as_str());
+    found.problem = error.filter(|_| found.sources.is_empty()).map(|code| format!("the web search of Anthropic failed: {code}"));
+    found
 }
 
 /// A message without what only OpenAI understands, if anything is left of it.
@@ -212,6 +277,53 @@ mod tests {
         assert_eq!(without_foreign_blocks(&m(json!([text, own]))), Some(m(json!([text]))));
         assert_eq!(without_foreign_blocks(&m(json!([own]))), None);
         assert_eq!(without_foreign_blocks(&json!({"role": "user", "content": "hi"})), Some(json!({"role": "user", "content": "hi"})));
+    }
+
+    #[test]
+    fn reads_what_claude_found() {
+        let page = |t: &str, u: &str| json!({"type": "web_search_result", "title": t, "url": u, "encrypted_content": "x"});
+        let content = [
+            json!({"type": "text", "text": "I'll look."}),
+            json!({"type": "server_tool_use", "name": "web_search", "input": {"query": "q"}}),
+            json!({"type": "web_search_tool_result", "content": [page("A", "https://a.example/"), page("B", "https://b.example/")]}),
+            json!({"type": "text", "text": "It is "}),
+            json!({"type": "text", "text": "7.", "citations": [{"type": "web_search_result_location", "title": "B", "url": "https://b.example/"}]}),
+        ];
+        let f = from_blocks(&content);
+        assert_eq!(f.text, "It is 7.");
+        // What the answer rests on comes first.
+        assert_eq!(f.sources.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["B", "A"]);
+        let failed = [json!({"type": "web_search_tool_result", "content": {"type": "web_search_tool_result_error", "error_code": "too_many_requests"}})];
+        assert!(from_blocks(&failed).problem.unwrap().contains("too_many_requests"));
+    }
+
+    #[tokio::test]
+    async fn a_long_search_goes_on_where_it_stopped() {
+        let (url, seen) = crate::chatgpt::tests::server(|_, body| {
+            let v: Value = serde_json::from_str(body).unwrap();
+            let first = v["messages"].as_array().unwrap().len() == 1;
+            let content = if first {
+                json!([{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "q"}},
+                    {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [{"type": "web_search_result", "title": "A", "url": "https://a.example/", "encrypted_content": "keep", "page_age": null}]}])
+            } else {
+                json!([{"type": "text", "text": "seven", "citations": null}])
+            };
+            let usage = json!({"input_tokens": 100, "output_tokens": 10, "server_tool_use": {"web_search_requests": u8::from(first), "web_fetch_requests": 0}});
+            (200, json!({
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-haiku-5-5", "content": content,
+                "stop_reason": if first { "pause_turn" } else { "end_turn" }, "stop_sequence": null, "usage": usage,
+            }).to_string())
+        })
+        .await;
+        let p = AnthropicProvider::new("anthropic", Some("test".into()), &url).unwrap();
+        let req = SearchRequest { model: "claude-opus-5-5".into(), system: "Search.".into(), query: "q".into(), ..Default::default() };
+        let f = p.search(&req).await.unwrap();
+        assert_eq!((f.text.as_str(), f.searches, f.fee, f.usage.input_tokens, f.model.as_str()), ("seven", 1, 0.01, 200, "claude-haiku-5-5"));
+        assert_eq!(f.sources[0].url, "https://a.example/");
+        let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|(_, b)| serde_json::from_str(b).unwrap()).collect();
+        assert_eq!(bodies[0]["tools"], json!([{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]));
+        // What it found so far goes back as it came.
+        assert_eq!(bodies[1]["messages"][1]["content"][1]["content"][0]["encrypted_content"], "keep");
     }
 
     #[test]

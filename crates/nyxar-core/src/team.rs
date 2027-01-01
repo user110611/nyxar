@@ -273,6 +273,7 @@ impl Agent {
         a.allow_folders = self.allow_folders.clone();
         a.mcp = self.mcp.clone();
         a.hooks = self.hooks.clone();
+        a.searcher = self.searcher.clone();
         a.max_tokens = self.max_tokens;
         a.temperature = self.temperature;
         a
@@ -468,6 +469,11 @@ impl Agent {
             }
             AgentEvent::Permission(p) => {
                 let _ = tx.send(AgentEvent::Permission(p));
+                return was_paused;
+            }
+            // Who got the query, and the links that Google wants shown.
+            AgentEvent::Notice(_) | AgentEvent::Warning(_) if s.now.as_ref().is_some_and(|n| n.0 == "web_search") => {
+                let _ = tx.send(e);
                 return was_paused;
             }
             _ => return was_paused,

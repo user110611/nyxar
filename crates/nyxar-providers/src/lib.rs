@@ -9,6 +9,7 @@ mod catalog;
 pub mod chatgpt;
 mod limits;
 mod openai;
+mod search;
 
 use std::sync::Arc;
 
@@ -21,6 +22,7 @@ pub use anthropic::AnthropicProvider;
 pub use catalog::{ModelInfo, anthropic_models, cache_price_per_mtok, own_price, price_per_mtok, set_prices};
 pub use limits::{answer_tokens, asked_wait, context_window, for_model, is_limit, is_temporary, set_limits};
 pub use openai::OpenAiProvider;
+pub use search::{Found, SearchRequest, Source, search_exa};
 
 /// A tool the model may call.
 #[derive(Debug, Clone)]
@@ -193,6 +195,16 @@ pub trait Provider: Send + Sync {
 
     /// Streams one assistant turn, reporting progress on `events`.
     async fn chat(&self, req: &ChatRequest, events: &UnboundedSender<StreamEvent>) -> Result<ChatResponse>;
+
+    /// Whether the provider can look things up on the web.
+    fn can_search(&self) -> bool {
+        false
+    }
+
+    /// Looks something up on the web, in a request next to the chat.
+    async fn search(&self, _req: &SearchRequest) -> Result<Found> {
+        anyhow::bail!("{} cannot search the web", self.id())
+    }
 
     /// Lists the models the provider serves.
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;

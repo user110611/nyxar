@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Result;
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
-    ChatRequest, ChatResponse, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, answer_tokens, asked_wait, context_window,
-    cache_price_per_mtok, is_temporary, price_per_mtok,
+    ChatRequest, ChatResponse, Found, SearchRequest, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, answer_tokens, asked_wait, context_window,
+    cache_price_per_mtok, is_temporary, price_per_mtok, search_exa,
     tool_calls_in, tool_result_block, user_text,
 };
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::diff::DiffSummary;
 use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, beyond, command_key, decide};
-use crate::prompt::{ASIDE_PROMPT, COMPACT_PROMPT, TITLE_PROMPT, system_prompt};
+use crate::prompt::{ASIDE_PROMPT, COMPACT_PROMPT, TITLE_PROMPT, search_prompt, system_prompt};
 use crate::team::{AGENTS_TOOL, Claims, MateState, TEAM_TOOL, ULTRACODE, agents_tool};
 use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, target_path, touched_path};
 
@@ -25,7 +25,20 @@ const MAX_STEPS: usize = 150;
 const ASIDE_STEPS: usize = 40;
 
 /// What a sub-agent that only looks can use.
-const LOOKING: [&str; 4] = ["read_file", "glob", "grep", "web_fetch"];
+const LOOKING: [&str; 5] = ["read_file", "glob", "grep", "web_search", "web_fetch"];
+
+/// What the price of searches stands under, next to the models of a chat.
+const SEARCH_FEE: &str = "web search";
+/// How long a provider may search.
+const SEARCH_SECS: u64 = 120;
+/// Searches for free when the provider cannot.
+const EXA: &str = "exa.ai";
+
+/// Finds a connected provider that can search, other than the named one, at the
+/// moment it is needed.
+pub type FindSearcher = Arc<dyn Fn(&str) -> Option<SharedProvider> + Send + Sync>;
+/// A search at Exa. Tests put their own in.
+pub(crate) type ExaSearch = Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, Result<Found>> + Send + Sync>;
 
 /// A question to the user about one tool call.
 #[derive(Debug)]
@@ -115,6 +128,9 @@ pub struct Agent {
     pub temperature: Option<f64>,
     /// Provider and model to try when the active one fails.
     pub fallback: Option<(SharedProvider, String)>,
+    /// Who searches the web when neither the active provider nor Exa can.
+    pub searcher: Option<FindSearcher>,
+    pub(crate) exa: ExaSearch,
     /// The other models of this turn, see `team`.
     pub(crate) team: Vec<Agent>,
     /// Set for a teammate: its name, its instructions, the files that are
@@ -173,6 +189,8 @@ impl Agent {
             max_tokens: MAX_ANSWER,
             temperature: None,
             fallback: None,
+            searcher: None,
+            exa: Arc::new(|query| Box::pin(async move { search_exa(&query).await })),
             team: Vec::new(),
             name: None,
             role: String::new(),
@@ -346,16 +364,81 @@ impl Agent {
         let same = r.model.is_empty() || (self.fallback.is_none() && price_per_mtok(&r.model).is_none());
         let model = if same { self.model.clone() } else { r.model.clone() };
         let cost = cost_usd(&model, &r.usage);
-        self.total_usage.add(&r.usage);
-        self.total_cost += cost;
         self.context_tokens = r.usage.context_tokens();
+        self.spend(model, r.usage, cost, tx);
+    }
+
+    fn spend(&mut self, model: String, used: Usage, cost: f64, tx: &mpsc::UnboundedSender<AgentEvent>) {
+        self.total_usage.add(&used);
+        self.total_cost += cost;
         let _ = tx.send(AgentEvent::Usage {
             model,
-            turn: r.usage,
+            turn: used,
             cost_usd: cost,
             total_cost_usd: self.total_cost,
             context_tokens: self.context_tokens,
         });
+    }
+
+    /// Another connected provider that can search.
+    fn spare_searcher(&self) -> Option<SharedProvider> {
+        self.searcher.as_ref()?(&self.provider_id)
+    }
+
+    /// Who may get the query, in the order in which they are asked.
+    fn searchers(&self) -> Vec<String> {
+        let own = self.provider.can_search().then(|| self.provider_id.clone());
+        own.into_iter().chain([EXA.to_string()]).chain(self.spare_searcher().map(|p| p.id().to_string())).collect()
+    }
+
+    /// Lets the provider search. When it cannot, Exa does for free, and when
+    /// that is used up another connected provider.
+    async fn web_search(&mut self, input: &Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ToolOutput> {
+        let query = input["query"].as_str().unwrap_or_default().trim().to_string();
+        anyhow::ensure!(!query.is_empty(), "query is empty");
+        let wasted = Arc::<Mutex<Vec<Found>>>::default();
+        let ask = async |provider: &SharedProvider, model: &str| {
+            let req = SearchRequest { model: model.into(), system: search_prompt(), query: query.clone(), wasted: wasted.clone() };
+            let search = tokio::time::timeout(std::time::Duration::from_secs(SEARCH_SECS), provider.search(&req)).await;
+            search.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within {SEARCH_SECS} seconds")))
+        };
+        let mut done = None;
+        if self.provider.can_search() {
+            match ask(&self.provider, &self.model).await {
+                Ok(found) => done = Some((found, self.provider_id.clone())),
+                Err(e) => drop(tx.send(AgentEvent::Warning(format!("{} could not search: {e:#}. Searching with Exa.", self.provider_id)))),
+            }
+        }
+        let done = match done {
+            Some(done) => Ok(done),
+            None => match (self.exa)(query.clone()).await {
+                Ok(found) => Ok((found, EXA.to_string())),
+                Err(e) => match self.spare_searcher() {
+                    Some(spare) => ask(&spare, "").await.map(|found| (found, spare.id().to_string())),
+                    None => Err(e),
+                },
+            },
+        };
+        let wasted = std::mem::take(&mut *wasted.lock().unwrap());
+        for found in wasted.iter().chain(done.as_ref().ok().map(|d| &d.0)) {
+            self.pay_search(found, tx);
+        }
+        let (found, by) = done?;
+        for page in &found.pages {
+            let _ = tx.send(AgentEvent::Notice(format!("Google: {page}")));
+        }
+        Ok(tools::search_result(&found, &by))
+    }
+
+    fn pay_search(&mut self, found: &Found, tx: &mpsc::UnboundedSender<AgentEvent>) {
+        let tokens = found.total.map_or_else(|| cost_usd(&found.model, &found.usage), |all| all - found.fee);
+        if found.usage.context_tokens() > 0 {
+            self.spend(found.model.clone(), found.usage, tokens, tx);
+        }
+        // On a line of its own, so that it stays when the tokens are counted again.
+        if found.fee > 0.0 {
+            self.spend(SEARCH_FEE.into(), Usage::default(), found.fee, tx);
+        }
     }
 
     fn push(&mut self, m: Value, tx: &mpsc::UnboundedSender<AgentEvent>) {
@@ -449,6 +532,8 @@ impl Agent {
         let detail = match call.name.as_str() {
             "bash" => call.input["command"].as_str().unwrap_or_default().to_string(),
             "read_file" | "write_file" | "edit_file" => call.input["path"].as_str().unwrap_or_default().to_string(),
+            // The query leaves this computer, so the user sees for where.
+            "web_search" => format!("{}\n→ {}", call.input["query"].as_str().unwrap_or_default(), self.searchers().join(" / ")),
             "web_fetch" => call.input["url"].as_str().unwrap_or_default().to_string(),
             _ => serde_json::to_string_pretty(&call.input).unwrap_or_default(),
         };
@@ -573,6 +658,7 @@ impl Agent {
             "glob" => tools::glob(&call.input, &cwd),
             "grep" => tools::grep(&call.input, &cwd),
             "bash" => tools::bash(&call.input, &cwd).await,
+            "web_search" => self.web_search(&call.input, tx).await,
             "web_fetch" => tools::web_fetch(&call.input).await,
             "todo_write" => tools::todo_write(&call.input).map(|(out, todos)| {
                 self.todos = todos.clone();
@@ -845,6 +931,123 @@ mod tests {
         assert_eq!(agent.messages[0]["content"][2]["text"], "one?");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&outside).ok();
+    }
+
+    /// Writes one call for a search, then an answer, and can search itself.
+    struct Searching(Scripted);
+
+    #[async_trait]
+    impl Provider for Searching {
+        fn id(&self) -> &str {
+            "test"
+        }
+        async fn chat(&self, req: &ChatRequest, events: &mpsc::UnboundedSender<StreamEvent>) -> Result<ChatResponse> {
+            self.0.chat(req, events).await
+        }
+        fn can_search(&self) -> bool {
+            true
+        }
+        async fn search(&self, req: &SearchRequest) -> Result<nyxar_providers::Found> {
+            assert_eq!((req.model.as_str(), req.query.as_str()), ("claude-opus-5-5", "rust release"));
+            assert!(req.system.contains(&chrono::Local::now().format("%Y").to_string()));
+            Ok(nyxar_providers::Found {
+                text: "It is 7.".into(),
+                sources: vec![nyxar_providers::Source { title: "Blog".into(), url: "https://a.example/".into() }],
+                model: "claude-haiku-5-5".into(),
+                usage: Usage { input_tokens: 1_000_000, ..Default::default() },
+                searches: 2,
+                fee: 0.02,
+                pages: vec!["https://www.google.com/search?q=rust".into()],
+                ..Default::default()
+            })
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn searches_the_web_and_counts_the_price() {
+        let steps = Scripted(Mutex::new(vec![
+            reply(vec![json!({"type": "tool_use", "id": "t1", "name": "web_search", "input": {"query": " rust release "}})], StopReason::ToolUse),
+            reply(vec![json!({"type": "text", "text": "7"})], StopReason::EndTurn),
+        ]));
+        let mut agent = Agent::new(Arc::new(Searching(steps)), "maker", "claude-opus-5-5", std::env::temp_dir());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let user = tokio::spawn(async move {
+            let (mut used, mut pages, mut asked) = (Vec::new(), 0, String::new());
+            while let Some(e) = rx.recv().await {
+                match e {
+                    AgentEvent::Permission(p) => {
+                        asked = p.detail;
+                        let _ = p.reply.send(Decision::AllowOnce);
+                    }
+                    AgentEvent::Usage { model, cost_usd, context_tokens, .. } => used.push((model, cost_usd, context_tokens)),
+                    AgentEvent::Notice(n) => pages += n.contains("google.com") as u32,
+                    AgentEvent::ToolEnd { ok, summary, .. } => assert!(ok && summary == "1 link · maker", "{summary}"),
+                    _ => {}
+                }
+            }
+            (used, pages, asked)
+        });
+        agent.run(user_text("which rust is the newest?"), tx).await;
+        let (used, pages, asked) = user.await.unwrap();
+        // The query leaves the computer, so the question says for where.
+        assert!(asked.ends_with("→ maker / exa.ai"), "{asked}");
+        assert_eq!(pages, 1);
+        let result = agent.messages[2]["content"][0]["content"].as_str().unwrap();
+        assert!(result.starts_with("It is 7.\n\nSources:\n- Blog: https://a.example/\n"), "{result}");
+        // The context stays that of the chat.
+        assert_eq!(used[1], ("claude-haiku-5-5".into(), 0.1, 15));
+        assert_eq!(used[2], (SEARCH_FEE.into(), 0.02, 15));
+        assert!((agent.total_cost - used.iter().map(|u| u.1).sum::<f64>()).abs() < 1e-12);
+    }
+
+    #[tokio::test]
+    async fn exa_searches_for_a_model_that_cannot_and_then_another_provider() {
+        /// Connected besides the active one.
+        struct Spare;
+        #[async_trait]
+        impl Provider for Spare {
+            fn id(&self) -> &str {
+                "spare"
+            }
+            async fn chat(&self, _: &ChatRequest, _: &mpsc::UnboundedSender<StreamEvent>) -> Result<ChatResponse> {
+                unreachable!()
+            }
+            async fn search(&self, req: &SearchRequest) -> Result<Found> {
+                // It does not have the model of the chat.
+                assert_eq!(req.model, "");
+                let used = Usage { input_tokens: 10, ..Default::default() };
+                req.wasted.lock().unwrap().push(Found { model: "m".into(), usage: used, fee: 0.01, total: Some(0.04), ..Default::default() });
+                Ok(Found { text: "from the spare".into(), searches: 1, ..Default::default() })
+            }
+            async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+                Ok(vec![])
+            }
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(Arc::new(Scripted(Mutex::default())), "local", "m", std::env::temp_dir());
+        let query = json!({"query": "q"});
+        agent.exa = Arc::new(|_| Box::pin(async { Ok(Found { text: "from exa".into(), ..Default::default() }) }));
+        assert!(agent.web_search(&query, &tx).await.unwrap().content.starts_with("from exa"));
+        agent.exa = Arc::new(|_| Box::pin(async { anyhow::bail!("used up") }));
+        assert_eq!(agent.web_search(&query, &tx).await.unwrap_err().to_string(), "used up");
+        agent.searcher = Some(Arc::new(|active| (active != "spare").then(|| Arc::new(Spare) as SharedProvider)));
+        assert_eq!(agent.searchers(), ["exa.ai", "spare"]);
+        let out = agent.web_search(&query, &tx).await.unwrap();
+        assert!(out.content.starts_with("from the spare") && out.summary.ends_with("· spare"), "{}", out.summary);
+        // The try that did not help costs money too, its tokens and its search apart.
+        let mut paid = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            if let AgentEvent::Usage { model, cost_usd, .. } = e {
+                paid.push((model, (cost_usd * 100.0).round()));
+            }
+        }
+        assert_eq!(paid, [("m".to_string(), 3.0), (SEARCH_FEE.to_string(), 1.0)]);
+        // The one that just failed is not asked twice.
+        agent.provider_id = "spare".into();
+        assert!(agent.web_search(&query, &tx).await.is_err());
     }
 
     #[tokio::test]

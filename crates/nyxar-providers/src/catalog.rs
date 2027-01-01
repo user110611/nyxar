@@ -74,6 +74,9 @@ pub fn price_per_mtok(model: &str) -> Option<(f64, f64)> {
         "claude-opus-5-5" => (4.0, 20.0),
         "claude-sonnet-5-5" => (2.0, 10.0),
         "claude-haiku-5-5" => (0.10, 0.50),
+        // These two search the web, whatever the model of the chat is.
+        "gpt-6-luna" | "openai/gpt-6-luna" => (0.10, 0.50),
+        "gemini-3.5-flash-lite" => (0.30, 2.50),
         _ => return None,
     })
 }

@@ -167,6 +167,7 @@ pub const PHRASES: &[(&str, &str)] = &[
     ("Budget of {} reached; stopping.", "Budget di {} esaurito, mi fermo."),
     ("Stopped: {}", "Fermato: {}"),
     ("{}. Retrying on {}.", "{}. Riprovo con {}."),
+    ("{} could not search: {}. Searching with Exa.", "{} non è riuscito a cercare: {}. Cerco con Exa."),
     ("Running checks…", "Controllo…"),
     ("Comparing {} and {}…", "Confronto {} e {}…"),
     ("Exported to {}", "Esportato in {}"),

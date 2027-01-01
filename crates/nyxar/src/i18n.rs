@@ -124,6 +124,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("Budget of {} reached; stopping.", "Бюджет {} исчерпан, останавливаюсь."),
     ("Stopped: {}", "Остановлено: {}"),
     ("{}. Retrying on {}.", "{}. Повторяю на {}."),
+    ("{} could not search: {}. Searching with Exa.", "{} не смог найти: {}. Ищу через Exa."),
     ("Running checks…", "Проверяю…"),
     ("Comparing {} and {}…", "Сравниваю {} и {}…"),
     ("Exported to {}", "Сохранено в {}"),

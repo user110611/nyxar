@@ -37,6 +37,7 @@ nyxar legge e modifica i file, esegue comandi, cerca nel progetto e chiede il pe
 - **Yux.** Il pipistrello sta accanto al campo di testo e mostra cosa fa nyxar: pensa, lavora, aspetta il permesso, festeggia o è stanco per i limiti. Scorre i file con gli occhi, scrive le modifiche con le ali, balla dopo un lavoro lungo e insegue una lucciola quando si annoia. Se non scrivi per un po', si addormenta a testa in giù. A Capodanno si mette il cappello. Puoi accarezzarlo con il mouse o con `/yux` e disattivarlo in `f2`.
 - **Qualsiasi modello.** Claude (SDK ufficiale, adaptive thinking, effort), OpenAI, Gemini, OpenRouter, Ollama e LM Studio in locale, oppure un tuo indirizzo. Modello e fornitore si cambiano al volo con `/model`.
 - **Dettatura.** Tieni premuto `f4` e parla: le parole compaiono subito nel campo di testo. Funziona con TinyASR di Telegram, in 75 lingue; la voce viene riconosciuta sul tuo computer e non esce da lì. La lingua della voce si sceglie a parte da quella dell'interfaccia.
+- **Ricerca sul web.** Il modello trova da solo versioni recenti, documentazione ed errori, e risponde con i link. Funziona con qualsiasi modello, anche locale. [Come funziona e quanto costa](#ricerca-sul-web).
 - **Più modelli su un solo compito.** `/team aggiungi l'esportazione in CSV con i test`: il modello principale divide il lavoro, gli altri svolgono le loro parti nello stesso momento, poi lui controlla il risultato e mette tutto insieme. Con `/team` senza compito scegli chi aiuta; i modelli possono essere di fornitori diversi. Vedi cosa fa ciascuno e quanto costa. Due modelli non modificano mai lo stesso file insieme, e `/rewind` annulla il lavoro di tutta la squadra.
 - **Accesso con un account.** `/login` apre il browser, accedi e nyxar si collega da solo. Non c'è nessuna chiave da copiare. Un account OpenRouter comprende Claude, GPT, Gemini e modelli gratuiti. Con un account ChatGPT i modelli GPT usano il tuo piano Plus o Pro.
 - **Chiavi nell'archivio del sistema.** Per usare direttamente Claude, GPT e Gemini, `/login` apre nel browser la pagina delle chiavi. Crea lì una chiave e copiala: nyxar la verifica e si collega. Su Windows si accorge da solo della chiave copiata, su macOS e Linux la incolli tu. La chiave resta in Windows Credential Manager, macOS Keychain o Secret Service, non in un file.
@@ -140,6 +141,22 @@ Tieni premuto `f4`, di' cosa bisogna fare e rilascia. Con una pressione breve la
 Alla prima pressione nyxar propone di scaricare il modello della tua lingua, 30–40 MB da huggingface.co. Da quel momento il riconoscimento funziona senza internet. La lingua si sceglie in `/voice` o in `f2`, e anche il tasto. Su Linux per registrare serve uno di questi programmi: `parec`, `arecord` o `rec`.
 
 Alcuni terminali non segnalano quando un tasto viene rilasciato. In quel caso la registrazione dura finché il tasto si ripete, o fino alla seconda pressione.
+
+## Ricerca sul web
+
+Chiedi «qual è la versione più recente di tokio?» e il modello cerca sul web. Prima di cercare, nyxar chiede il permesso e mostra la ricerca e a chi viene inviata. A cercare è il fornitore del tuo modello, con la stessa chiave o lo stesso account:
+
+| Fornitore | Prezzo di una ricerca, oltre ai token |
+|---|---|
+| Claude, OpenAI | 1 centesimo di dollaro |
+| Abbonamento ChatGPT | nessun prezzo a parte, consuma l'abbonamento |
+| OpenRouter | circa 0,7 centesimi |
+| Gemini | 5000 al mese gratis, poi 1,4 centesimi; serve una chiave con la fatturazione attiva |
+| DeepSeek, Z.ai | 0,075 centesimi, 1 centesimo |
+
+nyxar aggiunge questo prezzo al costo della chat, tranne per le ricerche di Gemini oltre quelle gratuite.
+
+Tutti gli altri modelli, compresi Ollama e LM Studio, cercano con [Exa](https://exa.ai): la ricerca esce dal tuo computer e arriva lì. È gratis e senza chiave, ma il numero di ricerche è limitato. Quando finiscono, nyxar cerca con un altro fornitore collegato: ChatGPT, Claude, OpenAI o OpenRouter. Se non ce n'è nessuno, metti una [chiave Exa](https://dashboard.exa.ai/mcp-key) gratuita nella variabile `EXA_API_KEY`.
 
 ## Tasti
 

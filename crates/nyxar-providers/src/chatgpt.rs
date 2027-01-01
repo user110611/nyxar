@@ -20,7 +20,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::limits::{is_window_known, report_context_window};
 use crate::openai::lower_efforts;
-use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, StopReason, StreamEvent, Usage, tool_calls_in};
+use crate::search::{from_responses, responses_body};
+use crate::{ChatRequest, ChatResponse, Found, ModelInfo, Provider, SearchRequest, StopReason, StreamEvent, Usage, tool_calls_in};
 
 /// Who signs the user in.
 pub const ISSUER: &str = "https://auth.openai.com";
@@ -268,6 +269,54 @@ impl ChatGptProvider {
         let token = self.token(Some(&token)).await?;
         Ok(make().bearer_auth(token).send().await?)
     }
+
+    /// Follows an answer to its end: the finished items, the text and the last
+    /// event.
+    async fn read_stream(&self, resp: reqwest::Response, events: &UnboundedSender<StreamEvent>) -> Result<(Vec<Value>, String, Value)> {
+        let (mut items, mut text) = (Vec::new(), String::new());
+        let mut buf = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            buf.extend_from_slice(&chunk?);
+            while let Some(end) = buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = buf.drain(..=end).collect();
+                let line = String::from_utf8_lossy(&line);
+                let Some(v) = line.trim().strip_prefix("data:").and_then(|d| serde_json::from_str::<Value>(d).ok()) else { continue };
+                let delta = || v["delta"].as_str().unwrap_or_default().to_string();
+                match v["type"].as_str().unwrap_or_default() {
+                    "response.output_text.delta" => {
+                        text += &delta();
+                        let _ = events.send(StreamEvent::Text(delta()));
+                    }
+                    "response.reasoning_summary_text.delta" => drop(events.send(StreamEvent::Thinking(delta()))),
+                    "response.reasoning_summary_text.done" => drop(events.send(StreamEvent::Thinking("\n\n".into()))),
+                    "response.output_item.added" if v["item"]["type"] == "function_call" => {
+                        let name = v["item"]["name"].as_str().unwrap_or_default().to_string();
+                        let _ = events.send(StreamEvent::ToolCall { name });
+                    }
+                    "response.output_item.done" => items.push(v["item"].clone()),
+                    "response.completed" | "response.incomplete" => return Ok((items, text, v)),
+                    "response.failed" | "error" => {
+                        let e = [&v["response"]["error"], &v["error"], &v].into_iter().find(|e| e["code"].is_string() || e["message"].is_string()).unwrap_or(&v);
+                        let (code, message) = (e["code"].as_str().unwrap_or_default(), e["message"].as_str().unwrap_or_default());
+                        // As a status it says whether to try again.
+                        let busy = matches!(code, "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" | "server_is_overloaded" | "slow_down");
+                        let busy = if busy { "returned 503" } else { "stopped" };
+                        bail!("{}", explain(code).unwrap_or_else(|| format!("{} {busy}: {code} {message}", self.id)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        bail!("{}: the answer broke off", self.id)
+    }
+}
+
+/// The tokens that an answer of the Responses API took.
+pub(crate) fn usage_of(u: &Value) -> Usage {
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let cached = n(&u["input_tokens_details"]["cached_tokens"]).min(n(&u["input_tokens"]));
+    Usage { input_tokens: n(&u["input_tokens"]) - cached, output_tokens: n(&u["output_tokens"]), cache_read_tokens: cached, cache_write_tokens: 0 }
 }
 
 /// What to tell the user about an error with a name of its own.
@@ -441,49 +490,8 @@ impl Provider for ChatGptProvider {
             bail!("{}", problem(&self.id, status, &wait, &text));
         };
 
-        let (mut items, mut text) = (Vec::new(), String::new());
-        let mut last = Value::Null;
-        let mut buf = Vec::new();
-        let mut stream = resp.bytes_stream();
-        'outer: while let Some(chunk) = stream.next().await {
-            buf.extend_from_slice(&chunk?);
-            while let Some(end) = buf.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=end).collect();
-                let line = String::from_utf8_lossy(&line);
-                let Some(v) = line.trim().strip_prefix("data:").and_then(|d| serde_json::from_str::<Value>(d).ok()) else { continue };
-                let delta = || v["delta"].as_str().unwrap_or_default().to_string();
-                match v["type"].as_str().unwrap_or_default() {
-                    "response.output_text.delta" => {
-                        text += &delta();
-                        let _ = events.send(StreamEvent::Text(delta()));
-                    }
-                    "response.reasoning_summary_text.delta" => drop(events.send(StreamEvent::Thinking(delta()))),
-                    "response.reasoning_summary_text.done" => drop(events.send(StreamEvent::Thinking("\n\n".into()))),
-                    "response.output_item.added" if v["item"]["type"] == "function_call" => {
-                        let name = v["item"]["name"].as_str().unwrap_or_default().to_string();
-                        let _ = events.send(StreamEvent::ToolCall { name });
-                    }
-                    "response.output_item.done" => items.push(v["item"].clone()),
-                    "response.completed" | "response.incomplete" => {
-                        last = v;
-                        break 'outer;
-                    }
-                    "response.failed" | "error" => {
-                        let e = [&v["response"]["error"], &v["error"], &v].into_iter().find(|e| e["code"].is_string() || e["message"].is_string()).unwrap_or(&v);
-                        let (code, message) = (e["code"].as_str().unwrap_or_default(), e["message"].as_str().unwrap_or_default());
-                        // As a status it says whether to try again.
-                        let busy = matches!(code, "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" | "server_is_overloaded" | "slow_down");
-                        let busy = if busy { "returned 503" } else { "stopped" };
-                        bail!("{}", explain(code).unwrap_or_else(|| format!("{} {busy}: {code} {message}", self.id)));
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let (items, text, last) = self.read_stream(resp, events).await?;
         let end = &last["response"];
-        if last.is_null() {
-            bail!("{}: the answer broke off", self.id);
-        }
 
         let (mut content, refusal) = to_content(items, &req.model, &client);
         if !text.is_empty() && !content.iter().any(|b| b["type"] == "text") {
@@ -498,12 +506,47 @@ impl Provider for ChatGptProvider {
             _ if !tool_calls_in(&content).is_empty() => StopReason::ToolUse,
             _ => StopReason::EndTurn,
         };
-        let n = |v: &Value| v.as_u64().unwrap_or(0);
-        let u = &end["usage"];
-        let cached = n(&u["input_tokens_details"]["cached_tokens"]).min(n(&u["input_tokens"]));
-        let usage = Usage { input_tokens: n(&u["input_tokens"]) - cached, output_tokens: n(&u["output_tokens"]), cache_read_tokens: cached, cache_write_tokens: 0 };
         // The name says that the plan pays.
-        Ok(ChatResponse { content, stop_reason, usage, model: format!("{PLAN}{}", req.model) })
+        Ok(ChatResponse { content, stop_reason, usage: usage_of(&end["usage"]), model: format!("{PLAN}{}", req.model) })
+    }
+
+    fn can_search(&self) -> bool {
+        true
+    }
+
+    async fn search(&self, req: &SearchRequest) -> Result<Found> {
+        // Which of the models may search is not known, but the chat has one.
+        let model = match req.model.as_str() {
+            "" => self.list_models().await?.swap_remove(0).id,
+            m => m.to_string(),
+        };
+        let mut body = responses_body(&model, req);
+        body["stream"] = json!(true);
+        let resp = loop {
+            let resp = self.send_with_token(|| self.http.post(format!("{}/responses", self.base_url)).json(&body)).await?;
+            let status = resp.status();
+            if status.is_success() {
+                break resp;
+            }
+            let text = resp.text().await.unwrap_or_default();
+            let v: Value = serde_json::from_str(&text).unwrap_or_default();
+            let param = v["error"]["param"].as_str().unwrap_or_default().split(['.', '[']).next().unwrap_or_default();
+            // A plan may not take all that a key does.
+            let extra = ["tool_choice", "include", "reasoning"].contains(&param);
+            if status == 400 && extra && body.as_object_mut().and_then(|b| b.remove(param)).is_some() {
+                continue;
+            }
+            bail!("{}", problem(&self.id, status, "", &text));
+        };
+        let quiet = tokio::sync::mpsc::unbounded_channel().0;
+        let (items, _, last) = self.read_stream(resp, &quiet).await?;
+        let found = from_responses(&items, &last["response"], &format!("{PLAN}{model}"));
+        if found.problem.is_none() && found.searches > 0 {
+            return Ok(found);
+        }
+        let problem = found.problem.clone().unwrap_or_else(|| format!("{model} answered without a web search"));
+        req.wasted.lock().unwrap().push(found);
+        bail!(problem)
     }
 
     async fn prepare(&self, model: &str) {
@@ -542,7 +585,7 @@ impl Provider for ChatGptProvider {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -557,10 +600,10 @@ mod tests {
         });
     }
 
-    type Seen = Arc<Mutex<Vec<(String, String)>>>;
+    pub(crate) type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
     /// A server that answers with what `reply` makes of the head and the body.
-    async fn server(reply: impl Fn(&str, &str) -> (u16, String) + Send + 'static) -> (String, Seen) {
+    pub(crate) async fn server(reply: impl Fn(&str, &str) -> (u16, String) + Send + 'static) -> (String, Seen) {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
         let seen = Seen::default();
@@ -603,6 +646,27 @@ mod tests {
 
     fn sse(events: &[Value]) -> String {
         events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap())).collect()
+    }
+
+    #[tokio::test]
+    async fn the_plan_pays_for_searches() {
+        let (url, seen) = server(|_, body| {
+            let v: Value = serde_json::from_str(body).unwrap();
+            if v.get("include").is_some() {
+                return (400, json!({"error": {"code": "subscription_sharing_unsupported_capability", "param": "include[0]", "message": "no"}}).to_string());
+            }
+            (200, sse(&[
+                json!({"type": "response.output_item.done", "item": {"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "q"}}}),
+                json!({"type": "response.output_item.done", "item": {"type": "message", "content": [{"type": "output_text", "text": "seven", "annotations": [{"type": "url_citation", "title": "A", "url": "https://a.example/"}]}]}}),
+                json!({"type": "response.completed", "response": {"usage": {"input_tokens": 10, "output_tokens": 2}}}),
+            ]))
+        })
+        .await;
+        let p = provider("nyxar-test-search", &url, now() + 3600);
+        let f = p.search(&SearchRequest { model: "gpt-x".into(), system: "Search.".into(), query: "q".into(), ..Default::default() }).await.unwrap();
+        assert_eq!((f.text.as_str(), f.fee, f.model.as_str(), f.sources.len()), ("seven", 0.0, "chatgpt/gpt-x", 1));
+        let last: Value = serde_json::from_str(&seen.lock().unwrap().last().unwrap().1).unwrap();
+        assert_eq!((&last["stream"], &last["store"], &last["tools"][0]["type"]), (&json!(true), &json!(false), &json!("web_search")));
     }
 
     #[tokio::test]

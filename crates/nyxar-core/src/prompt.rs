@@ -59,6 +59,7 @@ Date: {date}{branch}
 # How to work
 - Read the relevant code before changing it. Use glob and grep to find things; use agents for broad research.
 - When work splits into parts that do not depend on each other, or the user asks for sub-agents (a message that starts with /agents does), hand the parts out with agents. Check what comes back: a report is not proof.
+- When the answer may be newer than your training (versions, changed APIs, news), look it up with web_search and give the links.
 - Make the smallest change that does the job, in the style of the surrounding code.
 - Use edit_file for changes to existing files; old_string must match the file exactly.
 - After a change, run the project's build or tests when that is cheap, and fix what breaks.
@@ -82,6 +83,16 @@ End with a concrete, numbered plan for the user to approve.",
         p.push_str(&extra);
     }
     p
+}
+
+/// For the model that searches the web for another one.
+pub fn search_prompt() -> String {
+    format!(
+        "Today is {}. You search the web for a coding agent. Search before you answer, even if you think you know. \
+Report what the pages say on the query: facts, versions, dates, commands and short code samples that matter, \
+and where the pages disagree. No introduction and no advice. If the pages do not answer it, say so.",
+        chrono::Local::now().format("%Y-%m-%d")
+    )
 }
 
 pub const ASIDE_PROMPT: &str = "<side_chat>\nFrom here on this is a side chat with the user, next to the \

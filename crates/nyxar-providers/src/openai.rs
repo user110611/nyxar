@@ -11,11 +11,37 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::limits::{is_limit, report_answer_limit, report_context_window, room_for_answer};
-use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, StopReason, StreamEvent, Usage};
+use crate::search::{from_gemini, from_openrouter, from_pages, from_responses, gemini_body, openrouter_body, pages_body, read_json, read_json_from_model, responses_body, try_models};
+use crate::{ChatRequest, ChatResponse, Found, ModelInfo, Provider, SearchRequest, StopReason, StreamEvent, Usage};
+
+/// Who searches the web behind an endpoint. Each has a way of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Engine {
+    OpenAi,
+    Gemini,
+    OpenRouter,
+    DeepSeek,
+    Zai,
+}
+
+impl Engine {
+    fn of(base_url: &str) -> Option<Self> {
+        let url = reqwest::Url::parse(base_url).ok()?;
+        Some(match url.host_str()? {
+            "api.openai.com" => Self::OpenAi,
+            "generativelanguage.googleapis.com" => Self::Gemini,
+            "openrouter.ai" => Self::OpenRouter,
+            "api.deepseek.com" => Self::DeepSeek,
+            "api.z.ai" => Self::Zai,
+            _ => return None,
+        })
+    }
+}
 
 pub struct OpenAiProvider {
     id: String,
     base_url: String,
+    engine: Option<Engine>,
     api_key: Option<String>,
     fallback_models: Vec<String>,
     http: reqwest::Client,
@@ -42,6 +68,7 @@ impl OpenAiProvider {
         Self {
             id: id.to_string(),
             base_url: base_url.trim_end_matches('/').to_string(),
+            engine: Engine::of(base_url),
             api_key,
             fallback_models: models,
             http: reqwest::Client::new(),
@@ -314,6 +341,56 @@ impl Provider for OpenAiProvider {
         Ok(ChatResponse { content, stop_reason, usage, model })
     }
 
+    fn can_search(&self) -> bool {
+        self.engine.is_some() && self.api_key.is_some()
+    }
+
+    async fn search(&self, req: &SearchRequest) -> Result<Found> {
+        let Some(engine) = self.engine else { bail!("{} cannot search the web", self.id) };
+        // Some searches are not below the address of the chat.
+        let beside = |path: &str| Ok::<_, anyhow::Error>(self.http.post(reqwest::Url::parse(&self.base_url)?.join(path)?));
+        let key = self.api_key.as_deref().unwrap_or_default();
+        let cheap = match engine {
+            Engine::OpenAi => "gpt-6-luna",
+            Engine::OpenRouter => "openai/gpt-6-luna",
+            Engine::Gemini => "gemini-3.5-flash-lite",
+            Engine::DeepSeek => {
+                let request = beside("/v1/tools/search")?.bearer_auth(key).json(&pages_body(true, &req.query));
+                return from_pages(&read_json(&self.id, request).await?, 0.00075);
+            }
+            Engine::Zai => {
+                let request = beside("/api/paas/v4/web_search")?.bearer_auth(key).json(&pages_body(false, &req.query));
+                return from_pages(&read_json(&self.id, request).await?, 0.01);
+            }
+        };
+        let ask = |model: String| async move {
+            match engine {
+                Engine::Gemini => {
+                    let path = format!("/v1beta/models/{}:generateContent", model.trim_start_matches("models/"));
+                    let request = beside(&path)?.header("x-goog-api-key", key).json(&gemini_body(req));
+                    from_gemini(&read_json(&self.id, request).await?, &model)
+                }
+                Engine::OpenRouter => {
+                    let request = |body: &Value| self.request(reqwest::Method::POST, "/chat/completions").json(body);
+                    let v = read_json_from_model(&self.id, openrouter_body(&model, req), request).await?;
+                    Ok(from_openrouter(&v, &model))
+                }
+                _ => {
+                    let mut body = responses_body(&model, req);
+                    // Every one of them has its price.
+                    body["max_tool_calls"] = json!(3);
+                    let request = |body: &Value| self.request(reqwest::Method::POST, "/responses").json(body);
+                    let v = read_json_from_model(&self.id, body, request).await?;
+                    let items = v["output"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    let mut found = from_responses(items, &v, &model);
+                    found.fee = found.searches as f64 * 0.01;
+                    Ok(found)
+                }
+            }
+        };
+        try_models(Some(cheap), req, ask).await
+    }
+
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
         let fallback = || {
             self.fallback_models
@@ -372,7 +449,7 @@ impl Provider for OpenAiProvider {
 
 /// What an answer used. `prompt_tokens` counts the cached ones too, and those
 /// cost less. DeepSeek has its own name for them.
-fn usage_of(u: &Value) -> Usage {
+pub(crate) fn usage_of(u: &Value) -> Usage {
     let n = |v: &Value| v.as_u64();
     let prompt = n(&u["prompt_tokens"]).unwrap_or(0);
     let cached = n(&u["prompt_tokens_details"]["cached_tokens"]).or(n(&u["prompt_cache_hit_tokens"])).unwrap_or(0).min(prompt);
@@ -416,6 +493,72 @@ mod tests {
         assert_eq!(out[2]["tool_calls"][0]["function"]["name"], "read_file");
         assert_eq!(out[3]["role"], "tool");
         assert_eq!(out[3]["tool_call_id"], "c1");
+    }
+
+    #[test]
+    fn knows_who_can_search() {
+        for (url, engine) in [
+            ("https://api.openai.com/v1", Some(Engine::OpenAi)),
+            ("https://generativelanguage.googleapis.com/v1beta/openai/", Some(Engine::Gemini)),
+            ("https://openrouter.ai/api/v1", Some(Engine::OpenRouter)),
+            ("https://api.deepseek.com", Some(Engine::DeepSeek)),
+            ("https://api.z.ai/api/coding/paas/v4", Some(Engine::Zai)),
+            ("http://localhost:11434/v1", None),
+            ("https://api.openai.com.evil.example/v1", None),
+            ("", None),
+        ] {
+            assert_eq!(Engine::of(url), engine, "{url}");
+            assert!(!OpenAiProvider::new("x", url, None, vec![]).can_search());
+            assert_eq!(OpenAiProvider::new("x", url, Some("k".into()), vec![]).can_search(), engine.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn every_engine_gets_its_own_request() {
+        let (url, seen) = crate::chatgpt::tests::server(|head, body| {
+            let v: Value = serde_json::from_str(body).unwrap();
+            let answer = match head.split_whitespace().nth(1).unwrap() {
+                "/v1/responses" if v["model"] == "gpt-6-luna" => return (404, json!({"error": {"message": "no such model"}}).to_string()),
+                "/v1/responses" => json!({"error": null, "output": [
+                    {"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "q"}},
+                    {"type": "message", "content": [{"type": "output_text", "text": "seven"}]},
+                ]}),
+                "/v1beta/models/gemini-3.5-flash-lite:generateContent" => json!({"candidates": [{
+                    "content": {"parts": [{"text": "seven"}]},
+                    "groundingMetadata": {"groundingChunks": [{"web": {"uri": "https://a.example/"}}]},
+                }]}),
+                "/v1/chat/completions" => json!({
+                    "choices": [{"message": {"content": "seven"}}],
+                    "usage": {"cost": 0.007, "server_tool_use_details": {"web_search_requests": 1}},
+                }),
+                "/v1/tools/search" => json!({"results": [{"title": "seven", "url": "https://a.example/"}]}),
+                "/api/paas/v4/web_search" => json!({"search_result": [{"title": "seven", "link": "https://a.example/"}]}),
+                other => panic!("{other}"),
+            };
+            (200, answer.to_string())
+        })
+        .await;
+        let req = SearchRequest { model: "chat".into(), system: "Search.".into(), query: "q".into(), ..Default::default() };
+        for (engine, fee, tool) in [
+            (Engine::OpenAi, 0.01, "\"web_search\""),
+            (Engine::Gemini, 0.0, "google_search"),
+            (Engine::OpenRouter, 0.007, "openrouter:web_search"),
+            (Engine::DeepSeek, 0.00075, "\"query\":\"q\""),
+            (Engine::Zai, 0.01, "\"search_query\":\"q\""),
+        ] {
+            let mut p = OpenAiProvider::new("x", &format!("{url}/v1"), Some("secret".into()), vec![]);
+            p.engine = Some(engine);
+            let found = p.search(&req).await.unwrap();
+            assert!(found.text.contains("seven") && found.searches == 1, "{engine:?}");
+            assert_eq!(found.fee, fee, "{engine:?}");
+            let (head, body) = seen.lock().unwrap().last().cloned().unwrap();
+            assert!(body.contains(tool), "{engine:?} {body}");
+            let key = if engine == Engine::Gemini { "x-goog-api-key: secret" } else { "authorization: bearer secret" };
+            assert!(head.to_lowercase().contains(key), "{engine:?} {head}");
+        }
+        // The cheap model was not to be had, so the one of the chat searched.
+        let models: Vec<Value> = seen.lock().unwrap()[..2].iter().map(|(_, b)| serde_json::from_str::<Value>(b).unwrap()["model"].clone()).collect();
+        assert_eq!(models, ["gpt-6-luna", "chat"]);
     }
 
     /// A server that answers `max_tokens` over `most` as AI Horde and OpenAI do.
