@@ -20,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub use anthropic::AnthropicProvider;
 pub use catalog::{ModelInfo, anthropic_models, cache_price_per_mtok, own_price, price_per_mtok, set_prices};
-pub use limits::{answer_tokens, asked_wait, context_window, for_model, is_limit, is_temporary, set_limits};
+pub use limits::{WindowFrom, answer_tokens, asked_wait, context_window, for_model, is_limit, is_temporary, is_too_long, own_window, forget_real_windows, set_limits, window_and_source};
 pub use openai::OpenAiProvider;
 pub use search::{Found, SearchRequest, Source, search_exa};
 
@@ -171,10 +171,16 @@ pub trait Provider: Send + Sync {
                 Ok(r) => return Ok(r),
                 Err(e) => e,
             };
-            match limits::room_for_answer(&format!("{error:#}"), &req.model, req.max_tokens) {
-                None => return Err(error),
+            let text = format!("{error:#}");
+            match limits::room_for_answer(&text, &req.model, req.max_tokens) {
+                None => {
+                    if let Some(window) = limits::window_in(&text).filter(|_| is_too_long(&text)) {
+                        limits::learn_context_window(self.id(), &req.model, window);
+                    }
+                    return Err(error);
+                }
                 Some(limits::Room::Beside { left, window }) => {
-                    limits::report_context_window(&req.model, window);
+                    limits::learn_context_window(self.id(), &req.model, window);
                     req.max_tokens = left;
                 }
                 Some(limits::Room::Answer(n)) => {
@@ -190,7 +196,8 @@ pub trait Provider: Send + Sync {
         self.chat(&req, events).await
     }
 
-    /// Finds out what it takes to work with a model, such as its context window.
+    /// Finds out what it takes to work with a model, such as its context
+    /// window. Called before a turn and after every answer, so it has to be cheap.
     async fn prepare(&self, _model: &str) {}
 
     /// Streams one assistant turn, reporting progress on `events`.

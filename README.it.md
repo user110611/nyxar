@@ -190,11 +190,15 @@ Il testo selezionato finisce negli appunti appena rilasci il pulsante: senza rie
 
 ## Comandi
 
-`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/context` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
 
 Per scegliere bastano le prime lettere: `/effort hi`, `/mode pl`, `/model qw`. Da soli, `/effort`, `/mode`, `/lang` e `/profile` mostrano un elenco. Il modello scelto resta in tutte le chat e dopo il riavvio.
 
 `f3` o `/recount` ricalcola il prezzo della chat con i prezzi impostati in `f2`. Le chat precedenti alla 0.9.2 non dicono quanto ingresso veniva dalla cache: nyxar prende la quota dalle chat più recenti con lo stesso modello, e `/recount 90` la imposta a mano, in percentuale. `/recount back` ripristina il costo registrato.
+
+Ogni modello può avere la sua dimensione del contesto. `/context` mostra quanto contiene il modello attuale, da dove viene il numero e quanto è occupato. `/context 200k` la imposta, `/context qwen3 32k` la imposta per un altro modello, `/context auto` torna a quella automatica. Nell'elenco dei modelli `ctrl+k` fa lo stesso per quello scelto. L'impostazione vale per tutti i modelli il cui nome comincia così; vince la corrispondenza più lunga.
+
+All'85% del contesto nyxar riassume la conversazione, anche a metà di un'attività, e continua il lavoro. Senza impostazione prende la dimensione dal provider. Ollama e LM Studio dicono quanto hanno dato davvero al modello, e vale il numero più piccolo. Ollama spesso ne dà poco: aumentalo in Ollama stesso, `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.
 
 La risposta di un comando e l'output di `!comando` compaiono in un riquadro sopra il campo di testo e restano visibili mentre nyxar scrive. `esc` o il comando successivo lo chiude; un output lungo si scorre con la rotella o con `pgup`, `pgdn`.
 
@@ -229,7 +233,7 @@ voice_language = "en"          # lingua della voce; se manca, quella dell'interf
 [keys]                         # le tue scorciatoie; /keys mostra tutti i nomi
 voice = "ctrl+space"
 
-[context_windows]              # dimensione del contesto, se nyxar non la conosce
+[context_windows]              # dimensione del contesto di un modello; anche /context
 qwen3 = 32768                  # inizio del nome del modello = token
 
 [max_tokens]                   # la risposta più lunga; se manca, quanto permette il fornitore

@@ -118,6 +118,18 @@ const MESSAGES: &[(&str, &str)] = &[
     ("Conversation compacted.", "Разговор сжат."),
     ("Earlier conversation was compacted.", "Начало разговора было сжато."),
     ("Context is almost full; compacting first.", "Контекст почти заполнен, сначала сжимаю разговор."),
+    (
+        "{} holds {} tokens, and the instructions and tools of nyxar alone take about {}. Give it more: see /context.",
+        "В {} помещается {} токенов, а одни инструкции и инструменты nyxar занимают около {}. Дай ей больше: /context.",
+    ),
+    (
+        "The server gives {} only {} tokens of context, less than set in nyxar. The smaller number counts.",
+        "Сервер даёт модели {} только {} токенов контекста, меньше, чем задано в nyxar. Считается меньшее число.",
+    ),
+    (
+        "The context of this model is too small for this task. Give it more with /context, or pick another model.",
+        "Контекст этой модели слишком мал для такой задачи. Увеличь его через /context или выбери другую модель.",
+    ),
     ("The reply reached the output limit and was cut off.", "Ответ упёрся в лимит длины и оборвался."),
     ("The model declined; a fallback model is answering.", "Модель отказалась, отвечает запасная."),
     ("The model declined this request ({}).", "Модель отказалась отвечать ({})."),
@@ -158,7 +170,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("Todos", "Задачи"),
     ("Permissions", "Права"),
     ("Usage, last 30 days", "Расход за 30 дней"),
-    ("↑↓ select · ←→ effort · enter apply · esc close", "↑↓ выбор · ←→ размышление · enter применить · esc закрыть"),
+    ("↑↓ select · ←→ effort · ctrl+k context · enter apply · esc close", "↑↓ выбор · ←→ размышление · ctrl+k контекст · enter применить · esc закрыть"),
     ("↑↓ select · enter add or remove · type to search · esc close", "↑↓ выбор · enter добавить или убрать · буквы для поиска · esc закрыть"),
     ("enter connect · ctrl+t test · ctrl+x remove key · esc close", "enter подключить · ctrl+t проверить · ctrl+x удалить ключ · esc закрыть"),
     ("type free for models that cost nothing · enter apply · esc close", "набери free, чтобы увидеть бесплатные · enter применить · esc закрыть"),

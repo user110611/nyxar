@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Result;
 use nyxar_mcp::McpHub;
 use nyxar_providers::{
-    ChatRequest, ChatResponse, Found, SearchRequest, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, answer_tokens, asked_wait, context_window,
-    cache_price_per_mtok, is_temporary, price_per_mtok, search_exa,
+    ChatRequest, ChatResponse, Found, SearchRequest, SharedProvider, StopReason, StreamEvent, ToolCall, ToolSpec, Usage, answer_tokens, asked_wait,
+    cache_price_per_mtok, is_temporary, is_too_long, price_per_mtok, search_exa,
     tool_calls_in, tool_result_block, user_text,
 };
 use serde_json::{Value, json};
@@ -17,7 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::diff::DiffSummary;
 use crate::permissions::{Decision, PermissionMode, SessionRules, SharedMode, ToolKind, Verdict, beyond, command_key, decide};
-use crate::prompt::{ASIDE_PROMPT, COMPACT_PROMPT, TITLE_PROMPT, search_prompt, system_prompt};
+use crate::prompt::{ASIDE_PROMPT, TITLE_PROMPT, search_prompt, system_prompt};
+use crate::room::{Effort, weigh};
 use crate::team::{AGENTS_TOOL, Claims, MateState, TEAM_TOOL, ULTRACODE, agents_tool};
 use crate::tools::{self, Todo, ToolOutput, builtin_tools, call_summary, target_path, touched_path};
 
@@ -71,6 +72,8 @@ pub enum AgentEvent {
     HistoryReplaced(Vec<Value>),
     /// What a request used, and the model whose price it has.
     Usage { model: String, turn: Usage, cost_usd: f64, total_cost_usd: f64, context_tokens: u64 },
+    /// About how many tokens the conversation has after it was compacted.
+    Context(u64),
     Todos(Vec<Todo>),
     Notice(String),
     /// A limit was hit, or something went on in another way than asked.
@@ -92,6 +95,10 @@ pub struct Checkpoint {
     pub message_index: usize,
     pub prompt: String,
     pub files: Files,
+    /// The history before the turn and the message that began it, if the turn
+    /// was compacted: its summary tells of work that /rewind takes back, and a
+    /// long message may have been cut.
+    pub before: Option<(Vec<Value>, Value)>,
 }
 
 /// Seconds to wait before each new try, unless the provider asks for another time.
@@ -118,7 +125,13 @@ pub struct Agent {
     pub mcp: Arc<McpHub>,
     pub total_usage: Usage,
     pub total_cost: f64,
+    /// What the last request and its answer took; 0 when the history has been
+    /// changed since. It covers the first `counted` messages.
     pub context_tokens: u64,
+    pub(crate) counted: usize,
+    /// What the user has been warned about: the model, its window, and the one
+    /// they had set for it.
+    pub(crate) told: Option<(String, u64, Option<u64>)>,
     pub checkpoints: Vec<Checkpoint>,
     pub hooks: BTreeMap<String, Vec<String>>,
     pub todos: Vec<Todo>,
@@ -182,6 +195,8 @@ impl Agent {
             total_usage: Usage::default(),
             total_cost: 0.0,
             context_tokens: 0,
+            counted: 0,
+            told: None,
             checkpoints: Vec::new(),
             hooks: BTreeMap::new(),
             todos: Vec::new(),
@@ -205,7 +220,7 @@ impl Agent {
         self.team.clear();
     }
 
-    fn system(&self) -> String {
+    pub(crate) fn system(&self) -> String {
         system_prompt(&self.cwd, self.mode.get()) + &self.team_prompt()
     }
 
@@ -313,25 +328,27 @@ impl Agent {
         builtin_tools().iter().find(|t| t.name == name).map(|t| t.kind).unwrap_or(ToolKind::External)
     }
 
-    fn request(&self, system: String, tools: Vec<ToolSpec>) -> ChatRequest {
+    pub(crate) fn request(&self, system: String, tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
             model: self.model.clone(),
             system,
             messages: self.messages.clone(),
             tools,
-            max_tokens: answer_tokens(&self.model, self.max_tokens),
+            max_tokens: self.answer_room(),
             effort: if self.effort == ULTRACODE { "max".into() } else { self.effort.clone() },
             temperature: self.temperature,
         }
     }
 
     /// Streams one request, forwarding progress, with one retry on the fallback provider.
-    async fn call_model(&mut self, req: ChatRequest, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ChatResponse> {
+    pub(crate) async fn call_model(&mut self, req: ChatRequest, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<ChatResponse> {
         let mut waits = RETRY_WAITS.iter();
         loop {
             let began = Arc::new(AtomicBool::new(false));
             let mut error = match stream_once(&self.provider, &req, tx, &began).await {
                 Ok(r) => return Ok(r),
+                // A shorter conversation helps here, not another model.
+                Err(e) if is_too_long(&format!("{e:#}")) => return Err(e),
                 Err(e) => e,
             };
             if let Some((fp, fm)) = self.fallback.clone() {
@@ -339,10 +356,13 @@ impl Agent {
                 let mut req = req.clone();
                 req.max_tokens = answer_tokens(&fm, self.max_tokens);
                 req.model = fm;
-                error = match stream_once(&fp, &req, tx, &began).await {
+                match stream_once(&fp, &req, tx, &began).await {
                     Ok(r) => return Ok(r),
-                    Err(e) => e,
-                };
+                    // It holds less than the main model, and that one decides
+                    // how long the conversation may be.
+                    Err(e) if is_too_long(&format!("{e:#}")) => {}
+                    Err(e) => error = e,
+                }
             }
             // Half an answer is on the screen already; it would come twice.
             let text = format!("{error:#}");
@@ -359,12 +379,14 @@ impl Agent {
         }
     }
 
-    fn record_usage(&mut self, r: &ChatResponse, tx: &mpsc::UnboundedSender<AgentEvent>) {
+    /// Counts an answer that is about to be added to the history.
+    pub(crate) fn record_usage(&mut self, r: &ChatResponse, tx: &mpsc::UnboundedSender<AgentEvent>) {
         // Some providers answer under another name than the one asked for.
         let same = r.model.is_empty() || (self.fallback.is_none() && price_per_mtok(&r.model).is_none());
         let model = if same { self.model.clone() } else { r.model.clone() };
         let cost = cost_usd(&model, &r.usage);
         self.context_tokens = r.usage.context_tokens();
+        self.counted = self.messages.len() + usize::from(!r.content.is_empty());
         self.spend(model, r.usage, cost, tx);
     }
 
@@ -448,7 +470,7 @@ impl Agent {
 
     /// Gives every unanswered tool call a result, so the history stays valid
     /// after an interrupted turn. It only appends; it never edits.
-    fn close_dangling_calls(&mut self, tx: &mpsc::UnboundedSender<AgentEvent>) {
+    pub(crate) fn close_dangling_calls(&mut self, tx: &mpsc::UnboundedSender<AgentEvent>) {
         let Some(last) = self.messages.last() else { return };
         if last["role"] != "assistant" {
             return;
@@ -473,26 +495,41 @@ impl Agent {
 
     pub(crate) async fn turn(&mut self, user_message: Value, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
         self.close_dangling_calls(tx);
-        self.provider.prepare(&self.model).await;
-        if self.context_tokens > context_window(&self.model) * 85 / 100 {
-            let _ = tx.send(AgentEvent::Warning("Context is almost full; compacting first.".into()));
-            self.compact(tx).await?;
+        self.check_window(tx).await;
+        let mut effort = Effort::default();
+        if self.is_full(weigh(&user_message)) {
+            self.make_room(None, &mut effort, tx).await;
         }
         self.checkpoints.push(Checkpoint {
             message_index: self.messages.len(),
             prompt: prompt_of(&user_message),
             files: self.journal.clone().unwrap_or_default(),
+            before: None,
         });
-        self.push(user_message, tx);
+        self.push(user_message.clone(), tx);
 
         let tools = self.tool_specs();
         for _ in 0..MAX_STEPS {
+            effort.step();
             let req = self.request(self.system(), tools.clone());
-            let reply = self.call_model(req, tx).await?;
+            let reply = match self.call_model(req, tx).await {
+                // The window is smaller than it seemed.
+                Err(e) if is_too_long(&format!("{e:#}")) => {
+                    effort.refused();
+                    if !self.make_room(Some(&user_message), &mut effort, tx).await {
+                        return Err(e);
+                    }
+                    let req = self.request(self.system(), tools.clone());
+                    self.call_model(req, tx).await?
+                }
+                reply => reply?,
+            };
             self.record_usage(&reply, tx);
             if !reply.content.is_empty() {
                 self.push(reply.to_message(), tx);
             }
+            // A local server loads the model with the first request.
+            self.check_window(tx).await;
             match &reply.stop_reason {
                 StopReason::EndTurn => break,
                 StopReason::PauseTurn => continue,
@@ -510,17 +547,21 @@ impl Agent {
                 }
                 StopReason::ToolUse => {
                     let calls = reply.tool_calls();
-                    let mut results = Vec::with_capacity(calls.len());
+                    let mut outs = Vec::with_capacity(calls.len());
                     for call in &calls {
-                        let out = self.execute(call, tx).await;
-                        results.push(tool_result_block(&call.id, &out.content, out.is_error));
+                        outs.push(self.execute(call, tx).await);
                     }
+                    self.fit_results(&mut outs);
+                    let results: Vec<Value> = calls.iter().zip(&outs).map(|(call, out)| tool_result_block(&call.id, &out.content, out.is_error)).collect();
                     self.push(json!({"role": "user", "content": results}), tx);
                     if let Some(b) = self.budget_usd
                         && self.total_cost >= b
                     {
                         let _ = tx.send(AgentEvent::Warning(format!("Budget of ${b:.2} reached; stopping.")));
                         break;
+                    }
+                    if self.is_full(0) {
+                        self.make_room(Some(&user_message), &mut effort, tx).await;
                     }
                 }
             }
@@ -702,33 +743,6 @@ impl Agent {
         None
     }
 
-    /// Replaces the history with a summary written by the model.
-    pub async fn compact(&mut self, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<()> {
-        if self.messages.is_empty() {
-            return Ok(());
-        }
-        let quiet = mpsc::unbounded_channel::<AgentEvent>().0;
-        self.close_dangling_calls(&quiet);
-        let mut req = self.request(self.system(), self.tool_specs());
-        req.messages.push(user_text(&format!("{COMPACT_PROMPT}\nDo not call any tools.")));
-        req.effort = "medium".into();
-        let reply = stream_once(&self.provider, &req, &quiet, &Arc::default()).await?;
-        self.record_usage(&reply, tx);
-        let summary = reply.text();
-        if summary.trim().is_empty() {
-            anyhow::bail!("the model returned an empty summary");
-        }
-        self.messages = vec![
-            user_text(&format!("This session continues from an earlier conversation. Summary:\n\n{summary}")),
-            json!({"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the context and will continue from here."}]}),
-        ];
-        self.checkpoints.clear();
-        self.context_tokens = 0;
-        let _ = tx.send(AgentEvent::HistoryReplaced(self.messages.clone()));
-        let _ = tx.send(AgentEvent::Notice("Conversation compacted.".into()));
-        Ok(())
-    }
-
     /// Restores files and history to how they were before checkpoint `index`.
     /// Returns the prompt of that turn.
     pub fn rewind(&mut self, index: usize, tx: &mpsc::UnboundedSender<AgentEvent>) -> Result<String> {
@@ -744,10 +758,20 @@ impl Agent {
             }
         }
         let prompt = self.checkpoints[index].prompt.clone();
-        self.messages.truncate(self.checkpoints[index].message_index);
+        match self.checkpoints[index].before.take() {
+            Some((before, _)) => self.messages = before,
+            None => self.messages.truncate(self.checkpoints[index].message_index),
+        }
         self.checkpoints.truncate(index);
+        self.context_tokens = 0;
         let _ = tx.send(AgentEvent::HistoryReplaced(self.messages.clone()));
         Ok(prompt)
+    }
+
+    /// The message that began a turn, as the user sent it.
+    pub fn sent(&self, index: usize) -> Option<&Value> {
+        let c = self.checkpoints.get(index)?;
+        c.before.as_ref().map(|(_, message)| message).or_else(|| self.messages.get(c.message_index))
     }
 
     /// Restores checkpoints recorded in the history after a resume.
@@ -757,7 +781,7 @@ impl Agent {
             .iter()
             .enumerate()
             .filter(|(_, m)| m["role"] == "user" && m["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "text")))
-            .map(|(i, m)| Checkpoint { message_index: i, prompt: prompt_of(m), files: Files::default() })
+            .map(|(i, m)| Checkpoint { message_index: i, prompt: prompt_of(m), files: Files::default(), before: None })
             .collect();
     }
 }

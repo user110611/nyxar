@@ -12,7 +12,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Mou
 use nyxar_config::{Config, ProviderEntry, ProviderKind, Secrets};
 use nyxar_core::diff::DiffSummary;
 use nyxar_core::tools::{Todo, call_summary};
-use nyxar_core::{AGENTS_TOOL, Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, ULTRACODE, generate_title, is_limit};
+use nyxar_core::{AGENTS_TOOL, Agent, AgentEvent, Decision, Mate, MateState, PermissionMode, PermissionRequest, SharedMode, TEAM_TOOL, ULTRACODE, WindowFrom, generate_title, is_limit};
 use nyxar_mcp::McpHub;
 use nyxar_providers::chatgpt::USAGE_PAGE;
 use nyxar_providers::{
@@ -93,11 +93,20 @@ pub struct Picker {
     pub hint: String,
     pub armed: Option<String>,
     pub loading: usize,
+    pub window: Option<WindowField>,
+}
+
+/// The context size being typed for a model of the list. The list may still
+/// grow meanwhile, so the model stands here and not just under the cursor.
+pub struct WindowField {
+    pub provider: String,
+    pub model: String,
+    pub typed: String,
 }
 
 impl Picker {
     pub fn new(kind: PickKind, title: &str, items: Vec<PickItem>, hint: &str) -> Self {
-        Self { kind, title: title.into(), items, filter: String::new(), sel: 0, hint: hint.into(), armed: None, loading: 0 }
+        Self { kind, title: title.into(), items, filter: String::new(), sel: 0, hint: hint.into(), armed: None, loading: 0, window: None }
     }
 
     pub fn visible(&self) -> Vec<usize> {
@@ -987,6 +996,7 @@ impl App {
                         f.fields[f.focus].value.push_str(line);
                     }
                     Overlay::SignIn(f) => f.pasted.push_str(line),
+                    Overlay::Picker(Picker { window: Some(w), .. }) => w.typed.push_str(line),
                     Overlay::Picker(p) => {
                         p.filter.push_str(line);
                         p.sel = 0;
@@ -1040,6 +1050,7 @@ impl App {
                 self.scroll = self.scroll.saturating_add_signed(-by * 3);
             }
             Overlay::Text { scroll, .. } => *scroll = step(*scroll, 3),
+            Overlay::Picker(p) if p.window.is_some() => {}
             Overlay::Picker(p) => p.sel = step(p.sel, 1).min(p.visible().len().saturating_sub(1)),
             Overlay::Settings(m) if m.edit.is_none() => m.sel = step(m.sel, 1).min(settings::all().len() - 1),
             Overlay::Settings(_) | Overlay::Login(_) | Overlay::SignIn(_) | Overlay::VoiceOffer(_) | Overlay::Rebind(_) => {}
@@ -1429,9 +1440,38 @@ impl App {
                 }
                 Overlay::SignIn(f)
             }
+            Overlay::Picker(Picker { window: Some(mut w), hint, kind, title, items, filter, sel, armed, loading }) => {
+                let mut p = Picker { window: None, hint, kind, title, items, filter, sel, armed, loading };
+                match k.code {
+                    KeyCode::Esc => return self.overlay = Overlay::Picker(p),
+                    KeyCode::Enter => {
+                        p.hint = match self.set_window(&w.model, &w.typed) {
+                            Ok(()) => format!("✓ {}: {}", w.model, self.window_words(&w.provider, &w.model)),
+                            Err(e) => format!("✗ {e}"),
+                        };
+                        return self.overlay = Overlay::Picker(p);
+                    }
+                    KeyCode::Backspace => {
+                        w.typed.pop();
+                    }
+                    KeyCode::Char('u') if ctrl => w.typed.clear(),
+                    KeyCode::Char(c) if !ctrl => w.typed.push(c),
+                    _ => {}
+                }
+                p.window = Some(w);
+                Overlay::Picker(p)
+            }
             Overlay::Picker(mut p) => {
                 let n = p.visible().len();
                 match k.code {
+                    KeyCode::Char('k') if ctrl && p.kind == PickKind::Model => {
+                        p.window = p.selected().map(|it| WindowField {
+                            provider: it.group.split('\u{0}').next().unwrap_or_default().into(),
+                            model: it.key.clone(),
+                            typed: nyxar_core::for_model(&self.cfg.context_windows, &it.key).map(|n| n.to_string()).unwrap_or_default(),
+                        });
+                        Overlay::Picker(p)
+                    }
                     KeyCode::Esc => Overlay::None,
                     KeyCode::Up => {
                         p.sel = p.sel.saturating_sub(1);
@@ -1574,8 +1614,10 @@ impl App {
                 let (tx, _rx) = mpsc::unbounded_channel();
                 let res = match self.agent.try_lock() {
                     Ok(mut a) => {
-                        let sent = a.checkpoints.get(idx).and_then(|c| a.messages.get(c.message_index)).cloned();
-                        a.rewind(idx, &tx).map(|_| (sent.unwrap_or_default(), a.messages.clone()))
+                        let sent = a.sent(idx).cloned();
+                        let done = a.rewind(idx, &tx).map(|_| (sent.unwrap_or_default(), a.messages.clone()));
+                        self.status.context = a.used();
+                        done
                     }
                     Err(_) => Err(anyhow!("wait until the current turn ends")),
                 };
@@ -2062,6 +2104,74 @@ impl App {
         Ok(())
     }
 
+    // ----- context -------------------------------------------------------
+
+    /// Sets the context size of any model, now and in the config file.
+    fn set_window(&mut self, model: &str, value: &str) -> Result<()> {
+        settings::set_window(&mut self.cfg, model, value)?;
+        nyxar_core::set_limits(&self.cfg.context_windows, &self.cfg.max_tokens);
+        // Also when it is the same number once more.
+        nyxar_core::forget_real_windows();
+        self.save_setting(|c| {
+            let _ = settings::set_window(c, model, value);
+        });
+        Ok(())
+    }
+
+    /// The context size of a model and where it comes from.
+    fn window_words(&self, provider: &str, model: &str) -> String {
+        let (n, from) = nyxar_core::window_and_source(provider, model);
+        let from = match from {
+            WindowFrom::Config => tr("set by you", "задан вами"),
+            WindowFrom::Server => tr("the server gives no more", "больше сервер не даёт"),
+            WindowFrom::Model => tr("automatic", "автоматически"),
+            WindowFrom::Guess => tr("a guess: the provider does not say", "наугад: провайдер не сообщает"),
+        };
+        format!("{} {} · {from}", crate::text::window(n), tr("tokens", "токенов"))
+    }
+
+    /// `/context`, `/context 200k`, `/context qwen3 32k`, `/context auto`.
+    fn context(&mut self, args: &str) {
+        if args.is_empty() {
+            let (provider, model) = (self.status.provider.clone(), self.status.model.clone());
+            let full = nyxar_core::full_at(nyxar_core::context_window(&provider, &model));
+            self.notice(format!("{} {model}: {}", tr("Context of", "Контекст"), self.window_words(&provider, &model)));
+            self.notice(format!(
+                "{} {} · {} {}",
+                tr("Taken:", "Занято:"),
+                crate::text::tokens(self.status.context),
+                tr("nyxar compacts the conversation at", "nyxar сожмёт разговор на"),
+                crate::text::window(full),
+            ));
+            if !self.cfg.context_windows.is_empty() {
+                let own: Vec<String> = self.cfg.context_windows.iter().map(|(m, n)| format!("{m} {}", crate::text::window(*n))).collect();
+                self.notice(format!("{} {}", tr("Set by you:", "Задано вами:"), own.join(", ")));
+            }
+            return self.notice(tr(
+                "Change it: /context 200k · for another model: /context name 32k · back: /context auto",
+                "Изменить: /context 200k · для другой модели: /context имя 32k · вернуть: /context auto",
+            ));
+        }
+        // The size comes last and may have a space in it: 200 000.
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let split = (0..words.len()).find(|i| settings::is_window(&words[*i..].concat()));
+        let (name, value) = match split {
+            Some(i) => (words[..i].join(" "), words[i..].concat()),
+            None => (String::new(), args.to_string()),
+        };
+        let here = self.status.provider.clone();
+        let (provider, model) = match name.is_empty() {
+            true => (here, self.status.model.clone()),
+            // A name that is set already is meant as it stands.
+            false if self.cfg.context_windows.contains_key(&name) => (here, name),
+            false => self.meant_model(&name).unwrap_or((here, name)),
+        };
+        match self.set_window(&model, &value) {
+            Ok(()) => self.success(format!("{} {model}: {}", tr("Context of", "Контекст"), self.window_words(&provider, &model))),
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
     // ----- models --------------------------------------------------------
 
     /// Lists the models of every connected provider, to switch to one or to
@@ -2069,7 +2179,7 @@ impl App {
     fn open_models(&mut self, kind: PickKind) {
         let (title, hint) = match kind {
             PickKind::Team => (t("Who works along"), "↑↓ select · enter add or remove · type to search · esc close"),
-            _ => (t("Select model"), "↑↓ select · ←→ effort · enter apply · esc close"),
+            _ => (t("Select model"), "↑↓ select · ←→ effort · ctrl+k context · enter apply · esc close"),
         };
         let mut picker = Picker::new(kind, title, Vec::new(), hint);
         let providers: Vec<(String, ProviderEntry)> = self
@@ -2261,6 +2371,8 @@ impl App {
             a.messages = messages.clone();
             a.rebuild_checkpoints();
             a.total_cost = meta.cost_usd;
+            a.context_tokens = 0;
+            self.status.context = a.used();
         }
         // Every chat goes on with the model that is set now. The one the session
         // had only helps out when the current one cannot be used.
@@ -2911,6 +3023,9 @@ impl App {
                 self.status.context = context_tokens;
                 self.count_usage(&model, &turn, cost_usd);
             }
+            // The request for the summary was the last and the longest one. What
+            // counts from here on is what the summary left.
+            AgentEvent::Context(n) => self.status.context = n,
             AgentEvent::Todos(t) => {
                 self.todos = t;
                 let now = self.todos_text();
@@ -3139,6 +3254,7 @@ impl App {
                     })
                 });
             }
+            "context" => self.context(args),
             "btw" => self.ask_aside(raw_args),
             "compare" => self.compare(args),
             "agents" if args.is_empty() => self.warn("Usage: /agents <task>"),
@@ -3824,6 +3940,63 @@ mod tests {
         assert_eq!(app.input.text(), "one two@");
         press(&mut app, KeyCode::Char('с'), KeyModifiers::CONTROL).await;
         assert!(app.input.is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_model_can_have_its_own_context() {
+        let dir = std::env::temp_dir().join(format!("nyxar-context-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let mut app = test_app();
+        app.config_path = Some(path.clone());
+        app.status.model = "acme/now".into();
+        let saved = |model: &str| Config::load_from(&path).unwrap().context_windows.get(model).copied();
+
+        app.context("200 000");
+        app.context("qwen3 32k");
+        assert_eq!((saved("acme/now"), saved("qwen3"), app.cfg.context_windows.len()), (Some(200_000), Some(32_000), 2));
+        for wrong in ["lots", "qwen3", "100"] {
+            app.context(wrong);
+            assert!(matches!(app.entries.last(), Some(Entry::Error(_))) && app.cfg.context_windows.len() == 2, "{wrong}");
+        }
+        app.context("auto");
+        assert_eq!((saved("acme/now"), saved("qwen3")), (None, Some(32_000)));
+        let from = app.entries.len();
+        app.context("");
+        assert!(app.entries[from..].iter().any(|e| matches!(e, Entry::Notice(s) if s.contains("qwen3 32k"))));
+
+        // The same in the list of models.
+        let item = |id: &str| PickItem { key: id.into(), label: id.into(), detail: String::new(), group: "acme\u{0}Acme".into() };
+        app.overlay = Overlay::Picker(Picker::new(PickKind::Model, "", vec![item("one"), item("two")], "hint"));
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE).await;
+        press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL).await;
+        for c in "1m".chars() {
+            press(&mut app, KeyCode::Char(c), KeyModifiers::NONE).await;
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert_eq!((saved("one"), saved("two")), (None, Some(1_000_000)));
+        // Esc leaves the field first, and only then the list.
+        press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL).await;
+        assert!(matches!(&app.overlay, Overlay::Picker(p) if p.window.as_ref().is_some_and(|w| w.typed == "1000000")));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE).await;
+        assert!(matches!(&app.overlay, Overlay::Picker(p) if p.window.is_none() && p.filter.is_empty()));
+        // The list moves under the open field, and the size still goes to its model.
+        press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL).await;
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+        if let Overlay::Picker(p) = &mut app.overlay {
+            p.items.insert(0, item("new"));
+            p.sel = 0;
+        }
+        app.on_event(Event::Paste("64k".into())).await;
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE).await;
+        assert_eq!((saved("new"), saved("two")), (None, Some(64_000)));
+
+        // The bar falls as soon as the conversation is compacted.
+        app.status.context = 183_900;
+        app.on_agent(AgentEvent::Context(9_000));
+        assert_eq!(app.status.context, 9_000);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

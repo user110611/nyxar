@@ -391,7 +391,7 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     if !app.title.is_empty() {
         beside.push(Span::styled(format!("  {}", ellipsize(&app.title, 30)), th.faint()));
     }
-    let window = context_window(&s.model);
+    let window = context_window(&s.provider, &s.model);
     let frac = s.context as f64 / window as f64;
     let mut right: Vec<Span<'static>> = Vec::new();
     let mode = match s.mode {
@@ -407,12 +407,15 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
         right.push(Span::styled(format!(" {m} "), style));
         right.push(Span::raw(" "));
     }
-    // The conversation is compacted at 85%.
-    let full = th.limit(frac, 0.7, 0.85);
+    // At the second mark the conversation is compacted.
+    let full = th.limit(frac, 0.7, nyxar_core::full_at(window) as f64 / window as f64);
     let bar = right.len();
     right.extend(th.bar(frac, 8, full));
     let bar = bar..right.len();
     right.push(Span::styled(format!(" {}", tokens(s.context)), full.unwrap_or(th.dim())));
+    if width >= 100 {
+        right.push(Span::styled(format!("/{}", crate::text::window(window)), th.faint()));
+    }
     // The price is for all requests together, each with the whole conversation
     // in it, and not for the context beside it.
     let all = s.tokens_in + s.tokens_out;
@@ -1087,7 +1090,13 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
         let pad = lw.saturating_sub(label.width() + 2);
         let ls = if sel { th.selected() } else { th.text() };
         let mut spans = vec![Span::styled(mark, th.bold()), Span::styled(format!("{label}{}", " ".repeat(pad)), ls)];
-        spans.push(Span::styled(ellipsize(&it.detail, iw.saturating_sub(lw + 1)), th.dim()));
+        let own = (p.kind == PickKind::Model).then(|| nyxar_core::for_model(&app.cfg.context_windows, &it.key)).flatten();
+        let own = own.map(|n| format!("{} {} ", tr("context", "контекст"), crate::text::window(n))).unwrap_or_default();
+        spans.push(Span::styled(ellipsize(it.detail.trim_end(), iw.saturating_sub(lw + 2 + own.width())), th.dim()));
+        if !own.is_empty() {
+            let gap = iw.saturating_sub(spans.iter().map(|s| s.content.width()).sum::<usize>() + own.width());
+            spans.push(Span::styled(format!("{}{own}", " ".repeat(gap)), th.text()));
+        }
         lines.push(Line::from(spans));
         used += 1;
     }
@@ -1096,7 +1105,16 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
     }
     f.render_widget(Paragraph::new(lines), inner);
     let hint = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner };
-    f.render_widget(Paragraph::new(Span::styled(ellipsize(&msg(&p.hint), iw), th.faint())), hint);
+    let line = match &p.window {
+        Some(w) => {
+            let typed = &w.typed;
+            let ask = format!("{} {}: ", tr("Context of", "Контекст"), ellipsize(&w.model, iw / 3));
+            let help = format!("   {}", tr("32k, 1M · empty: automatic · enter save · esc back", "32k, 1M · пусто: автоматически · enter сохранить · esc назад"));
+            Line::from(vec![Span::styled(ask, th.text()), Span::styled(format!("{typed}▏"), th.bold()), Span::styled(help, th.faint())])
+        }
+        None => Line::from(Span::styled(ellipsize(&msg(&p.hint), iw), th.faint())),
+    };
+    f.render_widget(Paragraph::new(line), hint);
 }
 
 fn draw_login(f: &mut Frame, app: &App, area: Rect) {
@@ -1610,6 +1628,24 @@ mod tests {
         app.status.model = "gpt-5".into();
         let text: String = status_line(&app, 80).spans.iter().map(|s| s.content.to_string()).collect();
         assert!(text.contains("nyxar  gpt-5 · high") && text.contains("⎇ main"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_list_of_models_shows_own_contexts() {
+        let mut app = plain_app();
+        app.cfg.context_windows.insert("big-model".into(), 200_000);
+        let item = |id: &str| crate::app::PickItem { key: id.into(), label: id.into(), detail: "1M context · $3 / $15 and more words".into(), group: "acme\u{0}Acme".into() };
+        for (w, window) in [(100, None), (60, None), (100, Some("64k")), (60, Some("64k"))] {
+            let mut p = crate::app::Picker::new(PickKind::Model, "Models", vec![item("big-model"), item("other")], "ctrl+k context");
+            p.window = window.map(|w| crate::app::WindowField { provider: "acme".into(), model: "big-model".into(), typed: w.into() });
+            app.overlay = Overlay::Picker(p);
+            let mut term = Terminal::new(TestBackend::new(w, 20)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            let s = dump(&term);
+            println!("{s}");
+            assert!(s.contains("context 200k") && s.matches("context 200k").count() == 1, "{s}");
+            assert_eq!(s.contains("Context of big-model: 64k▏"), window.is_some(), "{s}");
+        }
     }
 
     #[tokio::test]

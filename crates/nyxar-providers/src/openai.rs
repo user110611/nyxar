@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
@@ -10,7 +11,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::limits::{is_limit, report_answer_limit, report_context_window, room_for_answer};
+use crate::limits::{is_limit, is_window_known, learn_context_window, report_answer_limit, report_context_window, room_for_answer};
 use crate::search::{from_gemini, from_openrouter, from_pages, from_responses, gemini_body, openrouter_body, pages_body, read_json, read_json_from_model, responses_body, try_models};
 use crate::{ChatRequest, ChatResponse, Found, ModelInfo, Provider, SearchRequest, StopReason, StreamEvent, Usage};
 
@@ -50,6 +51,50 @@ pub struct OpenAiProvider {
     /// The effort a model took in place of the one asked for; empty for
     /// models that do not take any.
     efforts: Mutex<BTreeMap<(String, String), String>>,
+    /// Whether the server may say how it has loaded a model: a local one that
+    /// has not shown yet that it does not know such questions.
+    tells_window: AtomicBool,
+    /// How often the list of models has been asked for the window, and whether
+    /// it ever came.
+    asked_models: AtomicUsize,
+    listed: AtomicBool,
+    /// Models that Ollama does not show as loaded, even when they are.
+    unlisted: Mutex<BTreeSet<String>>,
+}
+
+/// A server that is down must not hold up every step.
+const LIST_TRIES: usize = 3;
+
+/// What a local server says about the window of a model that it has loaded.
+#[derive(Debug, PartialEq, Eq)]
+enum Loaded {
+    With(u64),
+    /// The server knows such questions, but has not loaded the model.
+    Not,
+    /// The same for Ollama, which loads it when asked to.
+    NotInOllama,
+}
+
+/// Reads the list of running models of Ollama: `/api/ps`.
+fn loaded_in_ollama(list: &Value, model: &str) -> Option<Loaded> {
+    // Without a tag a name means the latest one.
+    let full = if model.rsplit('/').next().is_some_and(|n| n.contains(':')) { model.to_string() } else { format!("{model}:latest") };
+    let is_it = |m: &&Value| ["name", "model"].iter().any(|k| m[*k].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&full)));
+    let found = list["models"].as_array()?.iter().find(is_it).and_then(|m| m["context_length"].as_u64());
+    Some(found.map_or(Loaded::NotInOllama, Loaded::With))
+}
+
+/// Reads the list of models of LM Studio: `/api/v1/models`. A model can be
+/// loaded more than once; the smallest counts.
+fn loaded_in_lm_studio(list: &Value, model: &str) -> Option<Loaded> {
+    let copies = |m: &Value| m["loaded_instances"].as_array().cloned().unwrap_or_default();
+    let size = |c: &Value| c["config"]["context_length"].as_u64();
+    let mut all = Vec::new();
+    for m in list["models"].as_array()? {
+        let whole = m["key"] == model;
+        all.extend(copies(m).iter().filter(|c| whole || c["id"] == model).filter_map(size));
+    }
+    Some(all.into_iter().min().map_or(Loaded::Not, Loaded::With))
 }
 
 /// The efforts to try for the one asked for: services know different levels,
@@ -74,7 +119,54 @@ impl OpenAiProvider {
             http: reqwest::Client::new(),
             renamed: Mutex::default(),
             efforts: Mutex::default(),
+            // Services on the internet are reached over https.
+            tells_window: AtomicBool::new(base_url.starts_with("http://")),
+            asked_models: AtomicUsize::new(0),
+            listed: AtomicBool::new(false),
+            unlisted: Mutex::default(),
         }
+    }
+
+    /// Asks a local server next to its `/v1`. Nothing when it did not answer.
+    async fn ask_server(&self, path: &str) -> Option<Option<Value>> {
+        let root = self.base_url.strip_suffix("/v1").unwrap_or(&self.base_url);
+        let mut request = self.http.get(format!("{root}{path}")).timeout(std::time::Duration::from_secs(2));
+        if let Some(k) = &self.api_key {
+            request = request.bearer_auth(k);
+        }
+        let answer = request.send().await.ok()?;
+        if !answer.status().is_success() {
+            return Some(None);
+        }
+        Some(answer.json().await.ok())
+    }
+
+    /// A request without a prompt only loads the model. A large one takes its time.
+    async fn load_in_ollama(&self, model: &str) {
+        let root = self.base_url.strip_suffix("/v1").unwrap_or(&self.base_url);
+        let mut request = self.http.post(format!("{root}/api/generate")).json(&json!({"model": model})).timeout(std::time::Duration::from_secs(180));
+        if let Some(k) = &self.api_key {
+            request = request.bearer_auth(k);
+        }
+        if let Ok(answer) = request.send().await {
+            let _ = answer.bytes().await;
+        }
+    }
+
+    /// How a local server has loaded a model. Ollama cuts a conversation that
+    /// does not fit without a word, so this is the only way to know.
+    async fn loaded(&self, model: &str) -> Option<Loaded> {
+        if !self.tells_window.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (ollama, lm_studio) = tokio::join!(self.ask_server("/api/ps"), self.ask_server("/api/v1/models"));
+        let answered = ollama.is_some() && lm_studio.is_some();
+        let said = ollama.flatten().and_then(|v| loaded_in_ollama(&v, model)).or_else(|| lm_studio.flatten().and_then(|v| loaded_in_lm_studio(&v, model)));
+        if said.is_none() && answered {
+            // Some other server; it will not know it next time either.
+            self.tells_window.store(false, Ordering::Relaxed);
+        }
+        said
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -178,6 +270,30 @@ struct PartialCall {
 impl Provider for OpenAiProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+
+    async fn prepare(&self, model: &str) {
+        // Many services name the window in their list of models. Without it a
+        // guess would stand until somebody opens that list.
+        if !is_window_known(model) && !self.listed.load(Ordering::Relaxed) && self.asked_models.fetch_add(1, Ordering::Relaxed) < LIST_TRIES {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.list_models()).await;
+        }
+        let mut now = self.loaded(model).await;
+        if now == Some(Loaded::NotInOllama) && !self.unlisted.lock().unwrap_or_else(|e| e.into_inner()).contains(model) {
+            // It would load it for the next request anyway. This way its size
+            // is known before the conversation goes out.
+            self.load_in_ollama(model).await;
+            now = self.loaded(model).await;
+            if now == Some(Loaded::NotInOllama) {
+                // One that runs in the cloud, or that does not exist.
+                self.unlisted.lock().unwrap_or_else(|e| e.into_inner()).insert(model.to_string());
+            }
+        }
+        // With a model that is not loaded the last size stays: it will most
+        // likely get the same again.
+        if let Some(Loaded::With(n)) = now {
+            learn_context_window(&self.id, model, n);
+        }
     }
 
     async fn chat(&self, req: &ChatRequest, events: &UnboundedSender<StreamEvent>) -> Result<ChatResponse> {
@@ -415,6 +531,7 @@ impl Provider for OpenAiProvider {
             Err(e) => return Err(e.into()),
         };
         let v: Value = resp.json().await?;
+        self.listed.store(true, Ordering::Relaxed);
         let mut models: Vec<ModelInfo> = v["data"]
             .as_array()
             .map(|a| {
@@ -426,7 +543,7 @@ impl Provider for OpenAiProvider {
                         if let Some(n) = window {
                             report_context_window(&id, n);
                         }
-                        if let Some(n) = m["top_provider"]["max_completion_tokens"].as_u64() {
+                        if let Some(n) = m["top_provider"]["max_completion_tokens"].as_u64().or_else(|| m["max_output_length"].as_u64()) {
                             report_answer_limit(&id, n);
                         }
                         let context = match window {
@@ -493,6 +610,81 @@ mod tests {
         assert_eq!(out[2]["tool_calls"][0]["function"]["name"], "read_file");
         assert_eq!(out[3]["role"], "tool");
         assert_eq!(out[3]["tool_call_id"], "c1");
+    }
+
+    #[tokio::test]
+    async fn a_local_server_says_how_much_a_model_holds() {
+        let ollama = json!({"models": [{"name": "gemma4:latest", "model": "gemma4:latest", "context_length": 4096}, {"name": "me/qwen:7b", "model": "me/qwen:7b", "context_length": 32768}]});
+        assert_eq!(loaded_in_ollama(&ollama, "gemma4"), Some(Loaded::With(4096)));
+        assert_eq!(loaded_in_ollama(&ollama, "me/qwen:7b"), Some(Loaded::With(32768)));
+        assert_eq!(loaded_in_ollama(&ollama, "qwen"), Some(Loaded::NotInOllama));
+        assert_eq!(loaded_in_ollama(&json!({"error": "?"}), "qwen"), None);
+
+        let studio = json!({"models": [
+            {"key": "google/gemma-4", "max_context_length": 262_144, "loaded_instances": [
+                {"id": "google/gemma-4", "config": {"context_length": 65_536}}, {"id": "google/gemma-4:2", "config": {"context_length": 8192}},
+            ]},
+            {"key": "deepseek-r1", "max_context_length": 131_072, "loaded_instances": []},
+        ]});
+        assert_eq!(loaded_in_lm_studio(&studio, "google/gemma-4"), Some(Loaded::With(8192)));
+        assert_eq!(loaded_in_lm_studio(&studio, "google/gemma-4:2"), Some(Loaded::With(8192)));
+        assert_eq!(loaded_in_lm_studio(&studio, "deepseek-r1"), Some(Loaded::Not));
+
+        let text = studio.to_string();
+        let (url, _) = crate::chatgpt::tests::server(move |head, _| if head.starts_with("GET /api/v1/models ") { (200, text.clone()) } else { (404, String::new()) }).await;
+        let p = OpenAiProvider::new("x", &format!("{url}/v1/"), None, vec![]);
+        assert_eq!(p.loaded("google/gemma-4").await, Some(Loaded::With(8192)));
+
+        // A server that does not know the question hears it only once.
+        let (url, seen) = crate::chatgpt::tests::server(|_, _| (404, String::new())).await;
+        let p = OpenAiProvider::new("x", &format!("{url}/v1"), None, vec![]);
+        assert_eq!((p.loaded("m").await, p.loaded("m").await, seen.lock().unwrap().len()), (None, None, 2));
+        // The list of models says it too, and nobody has to open it for that.
+        // It fails at first, and one failure does not count as an answer.
+        let list = json!({"data": [{"id": "listed-model", "context_length": 200_000}]}).to_string();
+        let tries = AtomicUsize::new(0);
+        let (url, seen) = crate::chatgpt::tests::server(move |head, _| match head.starts_with("GET /v1/models ") {
+            true if tries.fetch_add(1, Ordering::Relaxed) == 0 => (500, String::new()),
+            true => (200, list.clone()),
+            false => (404, String::new()),
+        })
+        .await;
+        let p = OpenAiProvider::new("x", &format!("{url}/v1"), None, vec!["spare".into()]);
+        for model in ["listed-model", "listed-model", "listed-model", "not-on-the-list", "not-on-the-list"] {
+            p.prepare(model).await;
+        }
+        assert_eq!(crate::context_window("x", "listed-model"), 200_000);
+        assert_eq!(seen.lock().unwrap().iter().filter(|(head, _)| head.starts_with("GET /v1/models ")).count(), 2);
+
+        // Ollama loads the model before the first request, so the size is known
+        // in time, also after a restart with more of it.
+        let size = std::sync::Arc::new(AtomicUsize::new(0));
+        let next = size.clone();
+        let (url, seen) = crate::chatgpt::tests::server(move |head, body| {
+            if head.starts_with("POST /api/generate ") && body.contains("sleepy:1b") {
+                next.store(next.load(Ordering::Relaxed) % 10 * 1_000, Ordering::Relaxed);
+            }
+            match (head.starts_with("GET /api/ps "), next.load(Ordering::Relaxed)) {
+                (true, n) if n >= 1_000 => (200, json!({"models": [{"name": "sleepy:1b", "context_length": n}]}).to_string()),
+                (true, _) => (200, json!({"models": []}).to_string()),
+                _ => (404, String::new()),
+            }
+        })
+        .await;
+        let p = OpenAiProvider::new("y", &format!("{url}/v1"), None, vec![]);
+        for thousands in [4, 8] {
+            size.store(thousands, Ordering::Relaxed);
+            p.prepare("sleepy:1b").await;
+            p.prepare("sleepy:1b").await;
+            assert_eq!(crate::context_window("y", "sleepy:1b"), thousands as u64 * 1_000);
+        }
+        assert_eq!(crate::context_window("x", "sleepy:1b"), 128_000);
+        // One that never shows up is tried once.
+        p.prepare("in-the-cloud").await;
+        p.prepare("in-the-cloud").await;
+        assert_eq!(seen.lock().unwrap().iter().filter(|(head, _)| head.starts_with("POST ")).count(), 3);
+        // A server on the internet is not asked what it has loaded.
+        assert!(!OpenAiProvider::new("x", "https://api.openai.com/v1", None, vec![]).tells_window.load(Ordering::Relaxed));
     }
 
     #[test]

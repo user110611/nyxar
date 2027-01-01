@@ -848,6 +848,6 @@ pub(crate) mod tests {
         for model in ["gpt-roomy", "gpt-roomy", "gpt-unlisted"] {
             p.prepare(model).await;
         }
-        assert_eq!((crate::context_window("gpt-roomy"), seen.lock().unwrap().len()), (272_000, 1));
+        assert_eq!((crate::context_window("chatgpt", "gpt-roomy"), seen.lock().unwrap().len()), (272_000, 1));
     }
 }

@@ -431,7 +431,7 @@ fn models(app: &mut App) {
     items.push(item("qwen2.5-coder:32b", "local", "", "free", "ollama\u{0}Ollama"));
     items.push(item("llama3.1:8b", "local", "", "free", "ollama\u{0}Ollama"));
     app.overlay =
-        Overlay::Picker(Picker::new(PickKind::Model, t("Select model"), items, "↑↓ select · ←→ effort · enter apply · esc close"));
+        Overlay::Picker(Picker::new(PickKind::Model, t("Select model"), items, "↑↓ select · ←→ effort · ctrl+k context · enter apply · esc close"));
 }
 
 async fn model(film: &mut Film) {
@@ -705,6 +705,7 @@ async fn rewind(film: &mut Film) {
                     message_index: i,
                     prompt: messages[i]["content"][0]["text"].as_str().unwrap().into(),
                     files: std::sync::Arc::new(vec![(PathBuf::from("a"), None); 3 - i / 4].into()),
+                    before: None,
                 })
                 .collect();
             agent.messages = messages;

@@ -79,9 +79,10 @@ fn tokens(value: &str) -> Result<Option<u64>> {
     if v.is_empty() {
         return Ok(None);
     }
-    let (digits, unit) = match v.strip_suffix(['k', 'к']) {
-        Some(d) => (d, 1000),
-        None => (v.as_str(), 1),
+    let (digits, unit) = match (v.strip_suffix(['k', 'к']), v.strip_suffix(['m', 'м'])) {
+        (Some(d), _) => (d, 1000),
+        (_, Some(d)) => (d, 1_000_000),
+        _ => (v.as_str(), 1),
     };
     match digits.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)) {
         Some(n) if (16..=10_000_000).contains(&n) => Ok(Some(n)),
@@ -95,6 +96,36 @@ fn set_for_model(map: &mut std::collections::BTreeMap<String, u64>, model: &str,
         None => map.remove(model),
     };
     Ok(())
+}
+
+/// With less not even the instructions fit.
+const SMALLEST_WINDOW: u64 = 2_000;
+
+/// Sets how many tokens a model holds. Empty or `auto`: back to what the
+/// provider says.
+pub fn set_window(c: &mut Config, model: &str, value: &str) -> Result<()> {
+    let value = if is_auto(value) { "" } else { value };
+    if tokens(value)?.is_some_and(|n| n < SMALLEST_WINDOW) {
+        bail!("{} {SMALLEST_WINDOW}", tr("The context cannot be smaller than", "Контекст не может быть меньше"));
+    }
+    // A setting for the start of the name stays in force, so say which one.
+    if value.is_empty() && !c.context_windows.contains_key(model) {
+        let bare = model.rsplit('/').next().unwrap_or(model);
+        let whole = c.context_windows.keys().filter(|k| model.starts_with(k.as_str()) || bare.starts_with(k.as_str())).max_by_key(|k| k.len());
+        if let Some(k) = whole {
+            bail!("{} /context {k} auto", tr("This size is set for all names that start like that. Take it back with", "Этот размер задан для всех имён с таким началом. Убрать его:"));
+        }
+    }
+    set_for_model(&mut c.context_windows, model, value)
+}
+
+pub fn is_auto(value: &str) -> bool {
+    ["auto", "авто"].contains(&value.trim().to_lowercase().as_str())
+}
+
+/// Whether this is a number of tokens, or asks for the automatic one.
+pub fn is_window(value: &str) -> bool {
+    is_auto(value) || matches!(tokens(value), Ok(Some(_)))
 }
 
 /// Reads dollars per million tokens. Empty means none.
@@ -236,8 +267,8 @@ impl Id {
                 "max_tokens для текущей модели, например 8192 или 32k. Пусто: сколько разрешает провайдер.",
             ),
             Self::Window => tr(
-                "How many tokens the active model holds. Near the end nyxar shortens the conversation. Empty: automatic.",
-                "Сколько токенов помещается в текущую модель. Ближе к концу nyxar сжимает разговор. Пусто: автоматически.",
+                "How many tokens the active model holds, such as 32k or 1M. At 85% nyxar compacts the conversation. Empty: automatic.",
+                "Сколько токенов помещается в текущую модель, например 32k или 1M. На 85% nyxar сжимает разговор. Пусто: автоматически.",
             ),
             Self::PriceIn => tr(
                 "Dollars per million input tokens of the active model, such as 3 or 0.15. Empty: the known prices.",
@@ -346,7 +377,10 @@ impl Id {
                 };
             }
             Self::Answer => set_for_model(&mut c.max_tokens, &c.model, value)?,
-            Self::Window => set_for_model(&mut c.context_windows, &c.model, value)?,
+            Self::Window => {
+                let model = c.model.clone();
+                set_window(c, &model, value)?;
+            }
             Self::PriceIn => set_price(c, 0, value)?,
             Self::PriceCached => {
                 match dollars(value)? {
@@ -411,7 +445,11 @@ impl Id {
             (Self::Budget, "") => tr("no limit", "без лимита").into(),
             (Self::Budget, b) => format!("${b}"),
             (Self::Answer, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::answer_tokens(&c.model, nyxar_core::MAX_ANSWER)),
-            (Self::Window, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::context_window(&c.model)),
+            (Self::Window, "") => format!("{} · {}", tr("auto", "авто"), nyxar_core::context_window(&c.provider, &c.model)),
+            (Self::Window, n) => match nyxar_core::window_and_source(&c.provider, &c.model) {
+                (real, nyxar_core::WindowFrom::Server) => format!("{n} · {} {real}", tr("the server gives", "сервер даёт")),
+                _ => n.into(),
+            },
             (Self::PriceIn | Self::PriceOut, "") => match price_per_mtok(&c.model) {
                 Some((i, o)) => format!("{} · ${}", tr("auto", "авто"), if self == Self::PriceIn { i } else { o }),
                 None => tr("not set", "не задана").into(),
@@ -505,6 +543,24 @@ mod tests {
         c.model = "acme/big-7b.gguf".into();
         Id::Answer.set(&mut c, "").unwrap();
         assert_eq!(Id::Answer.get(&c), "4096");
+    }
+
+    #[test]
+    fn a_window_belongs_to_the_model() {
+        let mut c = Config { model: "acme/big".into(), ..Default::default() };
+        for (typed, n) in [("1M", 1_000_000), ("200к", 200_000), ("2м", 2_000_000), ("32 768", 32_768)] {
+            set_window(&mut c, "other", typed).unwrap();
+            assert_eq!(c.context_windows["other"], n);
+        }
+        assert_eq!(Id::Window.get(&c), "");
+        assert!(set_window(&mut c, "other", "500").is_err() && Id::Window.set(&mut c, "lots").is_err());
+        assert!(is_window("64k") && is_window("Auto") && !is_window("") && !is_window("qwen3"));
+        // A size that comes from a shorter name is not taken back unnoticed.
+        let e = set_window(&mut c, "acme/other:7b", "auto").unwrap_err().to_string();
+        assert!(e.contains("/context other auto") && c.context_windows.len() == 1, "{e}");
+        set_window(&mut c, "other", "авто").unwrap();
+        set_window(&mut c, "other", "").unwrap();
+        assert!(c.context_windows.is_empty());
     }
 
     #[test]

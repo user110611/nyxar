@@ -35,6 +35,7 @@ pub const BUILTIN: &[(&str, &str, &str)] = &[
     ("fork", "Copy this session and continue in the copy", "Скопировать сессию и продолжить в копии"),
     ("rewind", "Undo files and conversation to an earlier prompt", "Откатить файлы и разговор к прошлому запросу"),
     ("compact", "Summarize the conversation to free context", "Сжать разговор, чтобы освободить контекст"),
+    ("context", "Context size of the model; /context 200k sets it, /context auto goes back", "Размер контекста модели; /context 200k задаёт его, /context auto возвращает автоматический"),
     ("btw", "Side chat: ask while nyxar works, outside the context", "Чат сбоку: спросить, пока nyxar работает, не меняя контекст"),
     ("compare", "Ask the same question to two models", "Задать один вопрос двум моделям"),
     ("agents", "Split a task between sub-agents that work at the same time", "Разделить задачу между субагентами, которые работают одновременно"),

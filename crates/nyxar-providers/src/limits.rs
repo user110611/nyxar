@@ -7,6 +7,10 @@ use std::sync::RwLock;
 static CONFIGURED: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
 /// Reported by a provider's model list.
 static REPORTED: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
+/// What the server turned out to take: from a refusal, or from a local server
+/// that says how it has loaded the model. Nothing else can go above it. The
+/// same model may have more room elsewhere, so the provider is in the key.
+static REAL: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
 
 /// The same three for the longest answer; the last comes from a refusal.
 static ANSWER_SET: RwLock<BTreeMap<String, u64>> = RwLock::new(BTreeMap::new());
@@ -40,8 +44,17 @@ const DEFAULT: u64 = 128_000;
 
 /// Takes over what the config says about models.
 pub fn set_limits(windows: &BTreeMap<String, u64>, answers: &BTreeMap<String, u64>) {
-    *CONFIGURED.write().unwrap_or_else(|e| e.into_inner()) = windows.clone();
+    let before = std::mem::replace(&mut *CONFIGURED.write().unwrap_or_else(|e| e.into_inner()), windows.clone());
+    if before != *windows {
+        forget_real_windows();
+    }
     *ANSWER_SET.write().unwrap_or_else(|e| e.into_inner()) = answers.clone();
+}
+
+/// The user may have given a model more room on the server, so every one gets
+/// another try.
+pub fn forget_real_windows() {
+    REAL.write().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// The entry for a model: the longest key that its name starts with.
@@ -137,15 +150,101 @@ pub(crate) fn is_window_known(model: &str) -> bool {
     for_model(&read(&CONFIGURED), model).is_some() || read(&REPORTED).contains_key(model)
 }
 
-/// How many tokens a model can hold: from the config, from the provider, or
-/// what is known about its family.
-pub fn context_window(model: &str) -> u64 {
-    let own = for_model(&read(&CONFIGURED), model).or_else(|| read(&REPORTED).get(model).copied());
-    if let Some(n) = own {
-        return n;
+/// The smallest window that a refusal may teach. A lower number in it means
+/// something else.
+const SMALLEST: u64 = 1_024;
+
+pub(crate) fn learn_context_window(provider: &str, model: &str, tokens: u64) {
+    if tokens >= SMALLEST {
+        put(&REAL, &at(provider, model), tokens);
     }
-    let bare = model.rsplit('/').next().unwrap_or(model);
-    KNOWN.iter().filter(|(k, _)| bare.starts_with(k)).max_by_key(|(k, _)| k.len()).map_or(DEFAULT, |(_, n)| *n)
+}
+
+fn at(provider: &str, model: &str) -> String {
+    format!("{provider}\0{model}")
+}
+
+/// Where the size of a window comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowFrom {
+    /// The user set it.
+    Config,
+    /// The server takes no more than this.
+    Server,
+    /// The provider says so, or it is known about the family.
+    Model,
+    /// Nobody knows.
+    Guess,
+}
+
+/// What the user has set for a model.
+pub fn own_window(model: &str) -> Option<u64> {
+    for_model(&read(&CONFIGURED), model)
+}
+
+/// How many tokens a model can hold at a provider: from the config, from the
+/// provider, or what is known about its family.
+pub fn context_window(provider: &str, model: &str) -> u64 {
+    window_and_source(provider, model).0
+}
+
+pub fn window_and_source(provider: &str, model: &str) -> (u64, WindowFrom) {
+    let known = || {
+        let bare = model.rsplit('/').next().unwrap_or(model);
+        KNOWN.iter().filter(|(k, _)| bare.starts_with(k)).max_by_key(|(k, _)| k.len()).map(|(_, n)| *n)
+    };
+    let set = own_window(model).map(|n| (n, WindowFrom::Config));
+    let said = set.or_else(|| read(&REPORTED).get(model).copied().or_else(known).map(|n| (n, WindowFrom::Model)));
+    match (said, read(&REAL).get(&at(provider, model)).copied()) {
+        (Some((n, _)), Some(real)) if real < n => (real, WindowFrom::Server),
+        (Some(said), _) => said,
+        (None, Some(real)) => (real, WindowFrom::Server),
+        (None, None) => (DEFAULT, WindowFrom::Guess),
+    }
+}
+
+/// Whether a provider refused because the conversation does not fit into the
+/// model. A shorter one would do.
+pub fn is_too_long(error: &str) -> bool {
+    let e = error.to_lowercase();
+    let signs = [
+        "prompt is too long",
+        "input tokens exceed",
+        "context_length_exceeded",
+        "maximum context length",
+        "context length of",
+        "context window",
+        "available context size",
+        "context size has been exceeded",
+        "context overflow",
+        "input token count",
+        "input is too long",
+        "exceeds the maximum number of tokens",
+        "greater than the context length",
+    ];
+    !is_limit(error) && signs.iter().any(|s| e.contains(s))
+}
+
+/// The size of the window that such a refusal names.
+pub(crate) fn window_in(error: &str) -> Option<u64> {
+    let e = error.to_lowercase();
+    let after = |mark: &str| e.split_once(mark).and_then(|(_, rest)| numbers(rest).next());
+    let named = [
+        // OpenAI, vLLM, OpenRouter: maximum context length is 8192 tokens.
+        "maximum context length is ",
+        "maximum context length of ",
+        // GPT-5: input tokens exceed the configured limit of 272000 tokens.
+        "configured limit of ",
+        // LM Studio: the model is loaded with context length of only 4096 tokens.
+        "context length of only ",
+        // llama.cpp: exceeds the available context size (8192 tokens).
+        "available context size (",
+        // Gemini: exceeds the maximum number of tokens allowed (1048576).
+        "maximum number of tokens allowed (",
+    ];
+    let named = named.iter().find_map(|m| after(m));
+    // Anthropic: prompt is too long: 210000 tokens > 200000 maximum.
+    named.or_else(|| after("prompt is too long").and_then(|_| after(" > "))).filter(|n| *n >= SMALLEST)
 }
 
 /// Whether a provider refused because of a limit: too many requests, no
@@ -192,14 +291,24 @@ mod tests {
 
     #[test]
     fn knows_context_windows() {
-        assert_eq!(context_window("claude-opus-5-5"), 1_000_000);
-        assert_eq!(context_window("google/gemini-2.5-pro"), 1_048_576);
-        assert_eq!(context_window("some-local-model"), DEFAULT);
+        assert_eq!(context_window("a", "claude-opus-5-5"), 1_000_000);
+        assert_eq!(context_window("a", "google/gemini-2.5-pro"), 1_048_576);
+        assert_eq!(context_window("a", "some-local-model"), DEFAULT);
         report_context_window("test-reported", 32_768);
-        assert_eq!(context_window("test-reported"), 32_768);
+        assert_eq!(context_window("a", "test-reported"), 32_768);
         set_limits(&BTreeMap::from([("test-".into(), 8_192), ("test-own".into(), 16_384)]), &BTreeMap::from([("answer-set".into(), 2_000)]));
-        assert_eq!(context_window("test-own:7b"), 16_384);
-        assert_eq!(context_window("test-reported"), 8_192);
+        assert_eq!(context_window("a", "test-own:7b"), 16_384);
+        assert_eq!(window_and_source("a", "test-reported"), (8_192, WindowFrom::Config));
+        // The server has the last word, but only to make it smaller.
+        learn_context_window("a", "test-own:7b", 4_096);
+        learn_context_window("a", "test-reported", 65_536);
+        learn_context_window("a", "found-out", 40_000);
+        assert_eq!(window_and_source("a", "test-own:7b"), (4_096, WindowFrom::Server));
+        assert_eq!(window_and_source("a", "test-reported"), (8_192, WindowFrom::Config));
+        assert_eq!(window_and_source("a", "found-out"), (40_000, WindowFrom::Server));
+        // And only for itself.
+        assert_eq!(context_window("b", "test-own:7b"), 16_384);
+        assert_eq!(window_and_source("a", "nobody-knows").1, WindowFrom::Guess);
 
         assert_eq!(answer_tokens("answer-free", 64_000), 64_000);
         report_answer_limit("answer-reported", 512);
@@ -244,6 +353,26 @@ mod tests {
             assert_eq!(room(e), None, "{e}");
         }
         assert_eq!(room_for_answer("x: max_tokens is wrong", "m", 512), None);
+    }
+
+    #[test]
+    fn knows_when_a_conversation_does_not_fit() {
+        for (e, window) in [
+            ("Anthropic: prompt is too long: 210000 tokens > 200000 maximum", Some(200_000)),
+            ("x returned 400: This model's maximum context length is 8,192 tokens. However, your messages resulted in 9000 tokens.", Some(8_192)),
+            ("x returned 400: Input tokens exceed the configured limit of 272000 tokens. Your messages resulted in 274000 tokens.", Some(272_000)),
+            ("x returned 400: request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it", Some(4_096)),
+            ("x returned 400: Trying to keep the first 9000 tokens, but the model is loaded with context length of only 4096 tokens", Some(4_096)),
+            ("x returned 400: The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", Some(1_048_576)),
+            (r#"x returned 400: {"error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}"#, None),
+            ("x returned 400: The number of tokens to keep from the initial prompt is greater than the context length.", None),
+        ] {
+            assert!(is_too_long(e), "{e}");
+            assert_eq!(window_in(e), window, "{e}");
+        }
+        for e in ["x returned 429: Rate limit reached: the input token count per minute is 30000", "x returned 401 Unauthorized", "connection refused"] {
+            assert!(!is_too_long(e), "{e}");
+        }
     }
 
     #[test]

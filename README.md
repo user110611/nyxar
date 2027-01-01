@@ -190,11 +190,15 @@ Selected text lands in the clipboard as soon as you release the button: no inden
 
 ## Commands
 
-`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/context` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
 
 The first letters are enough to choose: `/effort hi`, `/mode pl`, `/model qw`. On their own, `/effort`, `/mode`, `/lang` and `/profile` show a list. The chosen model stays in every chat and after a restart.
 
 `f3` or `/recount` counts the price of the chat again with the prices set in `f2`. Chats from before 0.9.2 have no record of how much input came from the cache: nyxar takes the share from your newer chats with the same model, and `/recount 90` sets it by hand, in percent. `/recount back` returns the cost as it was recorded.
+
+Every model can have its own context size. `/context` shows how much the current model holds, where that number comes from and how much is taken. `/context 200k` sets it, `/context qwen3 32k` sets it for another model, `/context auto` goes back. In the list of models, `ctrl+k` does the same for the selected one. A setting counts for every model whose name starts like that; the longest match wins.
+
+At 85% of the context nyxar compacts the conversation, also in the middle of a task, and goes on with it. Without a setting it takes the size from the provider. Ollama and LM Studio tell nyxar how much they have really given the model, and the smaller number counts. Ollama often gives little: raise it with its own setting, `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.
 
 The answer to a command and the output of `!command` appear in a box above the prompt and stay in sight while nyxar writes. `esc` or the next command closes it; scroll long output with the wheel or `pgup`, `pgdn`.
 
@@ -229,7 +233,7 @@ voice_language = "uk"          # speech language; without it, same as the interf
 [keys]                         # your own shortcuts; /keys shows all the names
 voice = "ctrl+space"
 
-[context_windows]              # context size, if nyxar does not know it
+[context_windows]              # context size of a model; also /context
 qwen3 = 32768                  # start of the model name = tokens
 
 [max_tokens]                   # the longest answer; without it, what the provider allows

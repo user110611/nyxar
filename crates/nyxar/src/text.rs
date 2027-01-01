@@ -281,6 +281,11 @@ pub fn ellipsize(s: &str, max: usize) -> String {
 }
 
 /// Formats a token count as 950, 12.3k or 1.2M.
+/// The size of a context window: 32k, 1M.
+pub fn window(n: u64) -> String {
+    tokens(n).replace(".0", "")
+}
+
 pub fn tokens(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1e6)

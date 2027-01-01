@@ -190,11 +190,15 @@ nyxar прибавляет эту цену к стоимости чата. Ис�
 
 ## Команды
 
-`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
+`/login` `/model` `/team` `/agents` `/effort` `/ultracode` `/mode` `/plan` `/resume` `/new` `/fork` `/rewind` `/compact` `/context` `/btw` `/compare` `/cost` `/recount` `/usage` `/todos` `/diff` `/commit` `/init` `/title` `/export` `/mcp` `/permissions` `/profile` `/theme` `/lang` `/doctor` `/settings` `/paste` `/screenshot` `/voice` `/keys` `/copy` `/update` `/yux` `/clear` `/quit`
 
 Для выбора хватает первых букв: `/effort hi`, `/mode pl`, `/model qw`. Без уточнения `/effort`, `/mode`, `/lang` и `/profile` показывают список. Выбранная модель остается во всех чатах и после перезапуска.
 
 `f3` или `/recount` пересчитывает цену чата по ценам из `f2`. В чатах до версии 0.9.2 не записано, сколько входа взято из кэша: nyxar берет долю из новых чатов с той же моделью, а `/recount 90` задает ее вручную, в процентах. `/recount back` возвращает прежнюю сумму.
+
+У каждой модели может быть свой размер контекста. `/context` показывает, сколько помещается в текущую модель, откуда это число и сколько занято. `/context 200k` задает размер, `/context qwen3 32k` задает его для другой модели, `/context auto` возвращает автоматический. В списке моделей то же делает `ctrl+k` для выбранной. Настройка действует на все модели, чьи имена так начинаются; побеждает самое длинное совпадение.
+
+Когда занято 85% контекста, nyxar сжимает разговор, в том числе посреди задачи, и продолжает работу. Без настройки размер берется у провайдера. Ollama и LM Studio сообщают, сколько они на самом деле дали модели, и считается меньшее число. Ollama часто дает мало: увеличьте размер в ней самой, `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.
 
 Ответ команды и вывод `!команды` появляются в окошке над полем ввода и остаются на виду, пока nyxar пишет. `esc` или следующая команда закрывает его, длинный вывод листается колесом или `pgup`, `pgdn`.
 
@@ -229,7 +233,7 @@ voice_language = "uk"          # язык речи; без записи — ка
 [keys]                         # свои горячие клавиши, все названия показывает /keys
 voice = "ctrl+space"
 
-[context_windows]              # размер контекста, если nyxar его не знает
+[context_windows]              # размер контекста модели; еще /context
 qwen3 = 32768                  # начало имени модели = токены
 
 [max_tokens]                   # самый длинный ответ; без записи — сколько разрешит провайдер

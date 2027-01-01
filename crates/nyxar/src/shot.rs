@@ -440,8 +440,8 @@ async fn shots() -> Vec<(&'static str, String)> {
         i18n::t("Select model"),
         items,
         tr(
-            "↑↓ select · ←→ effort · enter apply · esc close",
-            "↑↓ выбор · ←→ размышление · enter применить · esc закрыть",
+            "↑↓ select · ←→ effort · ctrl+k context · enter apply · esc close",
+            "↑↓ выбор · ←→ размышление · ctrl+k контекст · enter применить · esc закрыть",
         ),
     ));
     out.push(("models", render(&mut app, 104, 30)));
