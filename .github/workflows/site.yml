@@ -30,7 +30,7 @@ jobs:
         with:
           path: site/dist
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
       # Tells Bing, Yandex and others that the pages have changed.
       - run: |
           sleep 20
