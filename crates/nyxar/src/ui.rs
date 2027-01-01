@@ -373,6 +373,11 @@ fn voice_button(app: &App, room: usize) -> Vec<Span<'static>> {
     forms.into_iter().find(|f| f.iter().map(|s| s.content.width()).sum::<usize>() <= room).unwrap_or_default()
 }
 
+/// A price, down to hundredths of a cent if there is room for them.
+fn price(usd: f64, width: usize) -> String {
+    if width >= 100 { format!("${usd:.4}") } else { format!("${usd:.2}") }
+}
+
 fn status_line(app: &App, width: usize) -> Line<'static> {
     let th = app.theme;
     let s = &app.status;
@@ -423,7 +428,7 @@ fn status_line(app: &App, width: usize) -> Line<'static> {
     if plan && s.cost == 0.0 {
         right.push(Span::raw(" "));
     } else {
-        right.push(Span::styled(format!("  ${:.2} ", s.cost), spent.unwrap_or(th.text())));
+        right.push(Span::styled(format!("  {} ", price(s.cost, width)), spent.unwrap_or(th.text())));
     }
     let wide = |v: &[Span]| v.iter().map(|s| s.content.width()).sum::<usize>();
     // The model stays in sight: everything else on the left makes room for it.
@@ -801,7 +806,7 @@ fn team_lines(app: &App, mates: &[MateState], w: usize, out: &mut Vec<Line<'stat
             stats.push(tr("{n} tokens", "токенов: {n}").replace("{n}", &tokens(m.tokens)));
         }
         if m.cost > 0.0 {
-            stats.push(format!("${:.2}", m.cost));
+            stats.push(price(m.cost, w));
         }
         let mut row = vec![Span::styled("    ⎿  ", th.faint()), edge(Join::New)];
         let mut room = w.saturating_sub(8);
@@ -1585,14 +1590,14 @@ mod tests {
         let mut app = plain_app();
         app.status.model = "koboldcpp/Cydonia-24B-v4.3-heretic-v2.Q4_K_M".into();
         app.status.mode = nyxar_core::PermissionMode::Bypass;
-        (app.status.context, app.status.cost) = (123_456, 12.34);
+        (app.status.context, app.status.cost) = (123_456, 12.34567);
         (app.title, app.branch) = ("A long talk about everything".into(), Some("main".into()));
         for w in [40, 50, 60, 80, 100, 120, 160, 200] {
             let line = status_line(&app, w);
             let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
             println!("{text}|");
             assert_eq!(text.width(), w, "{text}");
-            assert!(text.contains("Cydonia") && text.trim_end().ends_with("$12.34"), "{text}");
+            assert!(text.contains("Cydonia") && text.trim_end().ends_with(if w >= 100 { "$12.3457" } else { "$12.35" }), "{text}");
             assert_eq!(text.contains("Cydonia-24B-v4.3-heretic-v2.Q4_K_M"), w >= 80, "{text}");
             assert_eq!(text.contains("A long talk"), w >= 160, "{text}");
         }
@@ -1600,7 +1605,7 @@ mod tests {
         for (w, there) in [(80, false), (120, true)] {
             let text: String = status_line(&app, w).spans.iter().map(|s| s.content.to_string()).collect();
             println!("{text}|");
-            assert!(text.width() == w && text.contains("total 32.4M  $12.34") == there, "{text}");
+            assert!(text.width() == w && text.contains("total 32.4M  $12.3457") == there, "{text}");
         }
         app.status.model = "gpt-5".into();
         let text: String = status_line(&app, 80).spans.iter().map(|s| s.content.to_string()).collect();
