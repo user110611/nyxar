@@ -1,10 +1,10 @@
 # nyxar installer for Windows.
-#   irm https://raw.githubusercontent.com/user110611/nyxar/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/nyxar-project/nyxar/main/install.ps1 | iex
 # Installs the latest release to %LOCALAPPDATA%\Programs\nyxar, adds it to the
 # user PATH and creates a Start menu shortcut.
 
 $ErrorActionPreference = 'Stop'
-$repo = 'user110611/nyxar'
+$repo = 'nyxar-project/nyxar'
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\nyxar'
 
 Write-Host 'nyxar: finding the latest release...'

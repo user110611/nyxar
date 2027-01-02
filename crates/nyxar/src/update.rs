@@ -38,7 +38,7 @@ fn releases() -> String {
     if let Ok(url) = std::env::var("NYXAR_RELEASES_URL") {
         return url;
     }
-    "https://github.com/user110611/nyxar/releases".into()
+    "https://github.com/nyxar-project/nyxar/releases".into()
 }
 
 /// The page that tells what a version brings.
@@ -104,7 +104,7 @@ async fn latest(releases: &str) -> Result<Option<String>> {
 pub async fn install(version: &str, progress: impl Fn(u8)) -> Result<()> {
     let Some(name) = asset(version) else {
         bail!(
-            "{}\ncargo install --git https://github.com/user110611/nyxar nyxar --locked --force",
+            "{}\ncargo install --git https://github.com/nyxar-project/nyxar nyxar --locked --force",
             tr("There is no ready build for this system. Build it from source:", "Для этой системы нет готовой сборки. Соберите из исходников:")
         );
     };

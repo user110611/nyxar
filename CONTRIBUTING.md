@@ -5,7 +5,7 @@
 ## Сборка
 
 ```sh
-git clone https://github.com/user110611/nyxar
+git clone https://github.com/nyxar-project/nyxar
 cd nyxar
 cargo build
 cargo test

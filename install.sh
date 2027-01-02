@@ -1,10 +1,10 @@
 #!/bin/sh
 # nyxar installer for macOS and Linux.
-#   curl -fsSL https://raw.githubusercontent.com/user110611/nyxar/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/nyxar-project/nyxar/main/install.sh | sh
 # Installs the latest release to ~/.local/bin (or $NYXAR_INSTALL_DIR).
 set -eu
 
-repo="user110611/nyxar"
+repo="nyxar-project/nyxar"
 dir="${NYXAR_INSTALL_DIR:-$HOME/.local/bin}"
 
 case "$(uname -s)" in

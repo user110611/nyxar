@@ -35,9 +35,9 @@ for (const [lang, t] of Object.entries(texts)) {
 const SPOKEN = ['ru', 'en', 'it']
 const shown = t => (SPOKEN.includes(t.lang) ? t.lang : 'en')
 const out = join(here, 'dist')
-const SITE = process.env.SITE_URL || 'https://user110611.github.io/nyxar/'
-const REPO = 'https://github.com/user110611/nyxar'
-const RAW = 'https://raw.githubusercontent.com/user110611/nyxar/main'
+const SITE = process.env.SITE_URL || 'https://nyxar-project.github.io/nyxar/'
+const REPO = 'https://github.com/nyxar-project/nyxar'
+const RAW = 'https://raw.githubusercontent.com/nyxar-project/nyxar/main'
 // Bing, Yandex and others accept news about pages signed with this public key.
 const INDEXNOW = 'ca95dfcb6333dd88bc6f5743037aab85'
 const version = readFileSync(join(here, '../Cargo.toml'), 'utf8').match(/^version = "(.+)"/m)[1]

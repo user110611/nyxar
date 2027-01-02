@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/user110611/nyxar/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/user110611/nyxar/ci.yml?branch=main&style=flat-square&label=CI&color=555" alt="CI"></a>
-  <a href="https://github.com/user110611/nyxar/releases/latest"><img src="https://img.shields.io/github/v/release/user110611/nyxar?style=flat-square&color=333" alt="Release"></a>
-  <a href="https://github.com/user110611/nyxar/releases"><img src="https://img.shields.io/github/downloads/user110611/nyxar/total?style=flat-square&color=333" alt="Downloads"></a>
-  <a href="https://github.com/user110611/nyxar/stargazers"><img src="https://img.shields.io/github/stars/user110611/nyxar?style=flat-square&color=333" alt="Stars"></a>
+  <a href="https://github.com/nyxar-project/nyxar/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyxar-project/nyxar/ci.yml?branch=main&style=flat-square&label=CI&color=555" alt="CI"></a>
+  <a href="https://github.com/nyxar-project/nyxar/releases/latest"><img src="https://img.shields.io/github/v/release/nyxar-project/nyxar?style=flat-square&color=333" alt="Release"></a>
+  <a href="https://github.com/nyxar-project/nyxar/releases"><img src="https://img.shields.io/github/downloads/nyxar-project/nyxar/total?style=flat-square&color=333" alt="Downloads"></a>
+  <a href="https://github.com/nyxar-project/nyxar/stargazers"><img src="https://img.shields.io/github/stars/nyxar-project/nyxar?style=flat-square&color=333" alt="Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-all%20rights%20reserved-333?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/rust-2024-333?style=flat-square&logo=rust" alt="Rust">
 </p>
@@ -20,7 +20,7 @@
 <p align="center"><b>An agentic coding CLI for any LLM.</b><br>
 Claude · OpenAI · Gemini · OpenRouter · Ollama · LM Studio · any OpenAI-compatible API · MCP</p>
 
-<p align="center"><a href="https://user110611.github.io/nyxar/en/"><b>Nyxar CLI website</b></a> · <a href="#installation">Installation</a> · <a href="ROADMAP.md">Roadmap</a> (in Russian)</p>
+<p align="center"><a href="https://nyxar-project.github.io/nyxar/en/"><b>Nyxar CLI website</b></a> · <a href="#installation">Installation</a> · <a href="ROADMAP.md">Roadmap</a> (in Russian)</p>
 
 <p align="center">
   <img src="assets/screenshot-chat.svg" alt="nyxar: editing a file with a diff" width="820">
@@ -89,22 +89,22 @@ The screenshots are real frames from nyxar's renderer with staged example conten
 **Windows** (PowerShell). Adds nyxar to PATH and creates a Start menu shortcut:
 
 ```powershell
-irm https://raw.githubusercontent.com/user110611/nyxar/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/nyxar-project/nyxar/main/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/user110611/nyxar/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nyxar-project/nyxar/main/install.sh | sh
 ```
 
 **From source** (needs a recent stable Rust, https://rustup.rs):
 
 ```sh
-cargo install --git https://github.com/user110611/nyxar nyxar --locked
+cargo install --git https://github.com/nyxar-project/nyxar nyxar --locked
 ```
 
-Ready-made archives for Windows, Linux (x86_64, arm64) and macOS (Intel, Apple Silicon) are on the [Releases](https://github.com/user110611/nyxar/releases) page.
+Ready-made archives for Windows, Linux (x86_64, arm64) and macOS (Intel, Apple Silicon) are on the [Releases](https://github.com/nyxar-project/nyxar/releases) page.
 
 ## Quick start
 
@@ -270,13 +270,13 @@ nyxar takes project instructions from `NYXAR.md` or `AGENTS.md` (on the way from
 
 ## Star history
 
-<a href="https://star-history.com/#user110611/nyxar&Date">
-  <img src="https://api.star-history.com/svg?repos=user110611/nyxar&type=Date&theme=dark" alt="Star history" width="600">
+<a href="https://star-history.com/#nyxar-project/nyxar&Date">
+  <img src="https://api.star-history.com/svg?repos=nyxar-project/nyxar&type=Date&theme=dark" alt="Star history" width="600">
 </a>
 
 ## Contributing
 
-Bugs and ideas go to [Issues](https://github.com/user110611/nyxar/issues). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build nyxar and send changes (in Russian). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+Bugs and ideas go to [Issues](https://github.com/nyxar-project/nyxar/issues). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build nyxar and send changes (in Russian). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -7,7 +7,7 @@ exclude = ["vendor"]
 version = "0.12.0"
 edition = "2024"
 license-file = "LICENSE"
-repository = "https://github.com/user110611/nyxar"
+repository = "https://github.com/nyxar-project/nyxar"
 keywords = ["ai", "llm", "agent", "cli", "coding-assistant"]
 categories = ["command-line-utilities", "development-tools"]
 
